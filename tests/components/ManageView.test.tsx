@@ -601,7 +601,7 @@ describe('ManageView & AppShell', () => {
       expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
     });
 
-    expect(screen.getByText('Version 1.0.0')).toBeInTheDocument();
+    expect(screen.getByText('Version 1.1.0')).toBeInTheDocument();
   });
 
   it('shows Delete button only on archived accounts, warns when balance is non-zero, and soft-deletes while keeping transactions intact', async () => {

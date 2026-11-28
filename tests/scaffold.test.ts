@@ -38,12 +38,12 @@ describe('Project scaffold and defaults', () => {
     }
   });
 
-  it('uses valid SemVer in package.json starting at 1.0.0', () => {
+  it('uses valid SemVer in package.json', () => {
     const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
       version: string;
     };
     expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(pkg.version).toBe('1.0.0');
+    expect(pkg.version).toBe('1.1.0');
   });
 
   it('includes GitHub issue templates with native issue types, ui/ux label, and priorities', () => {
