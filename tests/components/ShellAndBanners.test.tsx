@@ -1383,6 +1383,156 @@ describe('Banners and AppContext state flows', () => {
       expect(screen.getByTestId('tab2-is-locked')).toHaveTextContent('false');
     });
   });
+
+  it('clears cached data and pending undo across tabs on clearAllData and blocks stale writes into wiped DB', async () => {
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-1',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    const initialTx = makeTx({ id: 'tx-1', accountId: 'acc-1', note: 'Secret Milk' });
+    await createTransactionAtomic(db, initialTx);
+    await saveSecurityRecord(db, {
+      key: 'lock',
+      pinHash: await hashSecret('1234'),
+      masterPasswordHash: await hashSecret('momsecret123'),
+      updatedAt: '2026-11-28T09:00:00.000Z',
+    });
+    db.close();
+
+    function DualResetHarness({ label }: { label: string }) {
+      const app = useApp();
+      return (
+        <div>
+          <span data-testid={`${label}-loading`}>{String(app.loading)}</span>
+          <span data-testid={`${label}-has-pin`}>{String(app.hasPin)}</span>
+          <span data-testid={`${label}-is-locked`}>{String(app.isLocked)}</span>
+          <span data-testid={`${label}-acc-count`}>{app.accounts.length}</span>
+          <span data-testid={`${label}-tx-count`}>{app.transactions.length}</span>
+          <span data-testid={`${label}-last-deleted`}>{app.lastDeletedTx?.id ?? 'none'}</span>
+          <span data-testid={`${label}-toast`}>{app.statusToast ?? 'none'}</span>
+          <button type="button" onClick={() => void app.verifyPinAndUnlock('1234')}>
+            {label} Unlock
+          </button>
+          <button type="button" onClick={() => void app.deleteTransaction('tx-1')}>
+            {label} Delete Tx
+          </button>
+          <button type="button" onClick={() => void app.clearAllData('momsecret123')}>
+            {label} Clear All
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void app.updateTransaction({ ...initialTx, note: 'Resurrected' }).catch(() => {})
+            }
+          >
+            {label} Stale Update
+          </button>
+          <button type="button" onClick={() => void app.undoDeleteTransaction()}>
+            {label} Stale Undo
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <>
+        <AppProvider dbName={dbName}>
+          <DualResetHarness label="tab1" />
+        </AppProvider>
+        <AppProvider dbName={dbName}>
+          <DualResetHarness label="tab2" />
+        </AppProvider>
+      </>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab1-loading')).toHaveTextContent('false');
+      expect(screen.getByTestId('tab2-loading')).toHaveTextContent('false');
+    });
+
+    // Tab 2 starts locked with 1 account & 1 transaction in memory
+    expect(screen.getByTestId('tab2-has-pin')).toHaveTextContent('true');
+    expect(screen.getByTestId('tab2-is-locked')).toHaveTextContent('true');
+    expect(screen.getByTestId('tab2-acc-count')).toHaveTextContent('1');
+    expect(screen.getByTestId('tab2-tx-count')).toHaveTextContent('1');
+
+    // Tab 1 clears all data -> Tab 2 must immediately wipe cached accounts, transactions, and lock
+    fireEvent.click(screen.getByRole('button', { name: 'tab1 Clear All' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('tab1-acc-count')).toHaveTextContent('0');
+      expect(screen.getByTestId('tab2-has-pin')).toHaveTextContent('false');
+      expect(screen.getByTestId('tab2-acc-count')).toHaveTextContent('0');
+      expect(screen.getByTestId('tab2-tx-count')).toHaveTextContent('0');
+    });
+    expect(screen.getByTestId('tab2-is-locked')).toHaveTextContent('false');
+    expect(screen.getByTestId('tab2-last-deleted')).toHaveTextContent('none');
+
+    // Now test stale write blocking even if BroadcastChannel message hasn't arrived yet
+    const seedDb = await openAppDb(dbName);
+    await saveAccount(seedDb, {
+      id: 'acc-2',
+      name: 'HDFC',
+      startingBalancePaise: 100_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    await createTransactionAtomic(seedDb, { ...initialTx, id: 'tx-2', accountId: 'acc-2' });
+    seedDb.close();
+
+    // Render isolated stale tab, then wipe DB externally (simulating another tab before broadcast arrives)
+    cleanup();
+    const dbName2 = nextDbName();
+    const setupDb2 = await openAppDb(dbName2);
+    await saveAccount(setupDb2, {
+      id: 'acc-1',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    await createTransactionAtomic(setupDb2, initialTx);
+    setupDb2.close();
+
+    render(
+      <AppProvider dbName={dbName2}>
+        <DualResetHarness label="stale" />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-loading')).toHaveTextContent('false');
+    });
+
+    // Delete tx-1 locally so lastDeletedTx is populated in stale tab
+    fireEvent.click(screen.getByRole('button', { name: 'stale Delete Tx' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-last-deleted')).toHaveTextContent('tx-1');
+    });
+
+    // Wipe DB directly (as if another tab ran clearAllDataAtomic without notifying stale tab yet)
+    const externalDb = await openAppDb(dbName2);
+    await dbModule.clearAllDataAtomic(externalDb);
+    externalDb.close();
+
+    // Attempting stale update or stale undo must NOT resurrect records into IndexedDB
+    fireEvent.click(screen.getByRole('button', { name: 'stale Stale Update' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('stale-acc-count')).toHaveTextContent('0');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'stale Stale Undo' }));
+
+    const verifyDb = await openAppDb(dbName2);
+    const persisted = await dbModule.loadAppState(verifyDb);
+    verifyDb.close();
+    expect(persisted.accounts).toEqual([]);
+    expect(persisted.transactions).toEqual([]);
+  });
 });
 
 describe('ConfirmDialogs', () => {

@@ -73,6 +73,11 @@ export interface SecurityThrottleRecord {
   masterCooldownUntil: number;
 }
 
+export interface DataEpochRecord {
+  key: 'data-epoch';
+  epoch: string;
+}
+
 export interface FilterState {
   fromDate: string;
   toDate: string;

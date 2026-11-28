@@ -13,8 +13,12 @@ import { RecordView } from './views/RecordView';
  * Main mobile phone-frame shell coordinating active view rendering, bottom navigation, and edit dialog.
  */
 export function AppShell() {
-  const { loading, view, isLocked, navigate } = useApp();
+  const { loading, view, isLocked, dataEpoch, navigate } = useApp();
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditingTxId(null);
+  }, [dataEpoch]);
 
   useEffect(() => {
     if (isLocked) {

@@ -52,8 +52,11 @@ import {
   saveSecurityRecord,
   saveSettings,
   softDeleteAccountAtomic,
+  StaleDataError,
   updateTransactionAtomic,
+  type AppDbState,
   type MomExpenseDbSchema,
+  loadDataEpoch,
 } from '../storage/db';
 
 export type NewTransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
@@ -90,6 +93,7 @@ export interface AppContextValue {
   hasPin: boolean;
   isUnlocked: boolean;
   isLocked: boolean;
+  dataEpoch: string;
   pinModalMode: PinModalMode | null;
   failedPinAttempts: number;
   pinCooldownUntil: number;
@@ -211,12 +215,14 @@ export function AppProvider({
   const [failedMasterAttempts, setFailedMasterAttempts] = useState(0);
   const [masterCooldownUntil, setMasterCooldownUntil] = useState(0);
   const [lastDeletedTx, setLastDeletedTx] = useState<Transaction | null>(null);
+  const [dataEpoch, setDataEpoch] = useState<string>('initial');
 
   const hasPin = securityRecord !== null;
   const isLocked = hasPin && !isUnlocked;
 
   const dbRef = useRef<IDBPDatabase<MomExpenseDbSchema> | null>(null);
   const dbReadyRef = useRef<Promise<IDBPDatabase<MomExpenseDbSchema>> | null>(null);
+  const dataEpochRef = useRef<string>('initial');
   const themeToggledDuringInitRef = useRef(false);
   const backgroundedAtRef = useRef<number | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
@@ -273,6 +279,8 @@ export function AppProvider({
         loadSecurityThrottle(db),
       ]);
       if (!cancelled) {
+        dataEpochRef.current = loaded.dataEpoch;
+        setDataEpoch(loaded.dataEpoch);
         setAccounts(loaded.accounts);
         setCategories(loaded.categories);
         setTransactions(loaded.transactions);
@@ -460,6 +468,29 @@ export function AppProvider({
     [dismissToast, showToast, updateUnlocked, view]
   );
 
+  const applyCrossTabDataSync = useCallback((loaded: AppDbState) => {
+    pendingUndoEpochRef.current += 1;
+    setLastDeletedTx(null);
+    setStatusToast(null);
+    setStatusToastTone('success');
+    setStatusToastDurationMs(null);
+    themeToggledDuringInitRef.current = false;
+    dataEpochRef.current = loaded.dataEpoch;
+    setDataEpoch(loaded.dataEpoch);
+    setAccounts(loaded.accounts);
+    setCategories(loaded.categories);
+    setTransactions(loaded.transactions);
+    setSettings(loaded.settings);
+    setBackupDismissed(false);
+    setSelectedBankId(null);
+    setPreselectedAccountId(null);
+    setSaveBanner(null);
+    setFiltersState(INITIAL_FILTERS);
+    setSelectedMonthState(getCurrentMonthYM());
+    setManageJumpTarget(null);
+    setView('home');
+  }, []);
+
   const postSecurityChanged = useCallback(() => {
     try {
       broadcastChannelRef.current?.postMessage({ type: 'security-changed' });
@@ -468,13 +499,44 @@ export function AppProvider({
     }
   }, []);
 
+  const postDataChanged = useCallback(() => {
+    try {
+      broadcastChannelRef.current?.postMessage({ type: 'data-reset' });
+    } catch {
+      // Ignore BroadcastChannel errors (e.g., closed channel during teardown)
+    }
+  }, []);
+
   const syncSecurityFromDb = useCallback(async (): Promise<SecurityRecord | null> => {
     const db = await getDb();
-    const [latest, latestThrottle] = await Promise.all([
+    const [latest, latestThrottle, latestEpoch] = await Promise.all([
       loadSecurityRecord(db),
       loadSecurityThrottle(db),
+      loadDataEpoch(db),
     ]);
     const current = securityRecordRef.current;
+
+    if (latestEpoch !== dataEpochRef.current) {
+      const loaded = await loadAppState(db);
+      applyCrossTabDataSync(loaded);
+      if (!latest) {
+        securityRecordRef.current = null;
+        setSecurityRecord(null);
+        updateUnlocked(false);
+        backgroundedAtRef.current = null;
+        setPinModalMode(null);
+      } else {
+        securityRecordRef.current = latest;
+        setSecurityRecord(latest);
+        if (!current || current.updatedAt !== latest.updatedAt) {
+          updateUnlocked(false);
+          backgroundedAtRef.current = null;
+          setPinModalMode(null);
+        }
+      }
+      applyThrottleState(latestThrottle);
+      return latest;
+    }
 
     if (!latest) {
       if (current !== null) {
@@ -508,7 +570,7 @@ export function AppProvider({
 
     applyThrottleState(latestThrottle);
     return latest;
-  }, [applyThrottleState, getDb, updateUnlocked]);
+  }, [applyCrossTabDataSync, applyThrottleState, getDb, updateUnlocked]);
 
   useEffect(() => {
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
@@ -613,11 +675,18 @@ export function AppProvider({
         return await action();
       } catch (error) {
         onError?.();
+        if (error instanceof StaleDataError) {
+          pendingUndoEpochRef.current += 1;
+          setLastDeletedTx(null);
+          await syncSecurityFromDb().catch(() => {});
+          showToast('App data was reset or updated in another tab. Refreshing.', 'error');
+          throw error;
+        }
         showToast(errorMessage, 'error');
         throw error;
       }
     },
-    [showToast]
+    [showToast, syncSecurityFromDb]
   );
 
   const toggleTheme = useCallback(async () => {
@@ -629,7 +698,7 @@ export function AppProvider({
       'Could not save theme preference. Please try again.',
       async () => {
         const db = await getDb();
-        const updated = await saveSettings(db, { theme: nextTheme });
+        const updated = await saveSettings(db, { theme: nextTheme }, dataEpochRef.current);
         setSettings((prev) => ({ ...prev, theme: updated.theme }));
       },
       () => {
@@ -665,7 +734,7 @@ export function AppProvider({
             updatedAt: now,
           };
           const db = await getDb();
-          const nextSettings = await createTransactionAtomic(db, record);
+          const nextSettings = await createTransactionAtomic(db, record, dataEpochRef.current);
           setTransactions((prev) => [record, ...prev]);
           setSettings(nextSettings);
 
@@ -698,7 +767,7 @@ export function AppProvider({
           updatedAt: new Date().toISOString(),
         };
         const db = await getDb();
-        const nextSettings = await updateTransactionAtomic(db, updated);
+        const nextSettings = await updateTransactionAtomic(db, updated, dataEpochRef.current);
         setTransactions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setSettings(nextSettings);
         showToast('Updated entry and recalculated bank balances.');
@@ -711,7 +780,7 @@ export function AppProvider({
       runWithErrorToast('Could not delete this entry. Please try again.', async () => {
         const targetTx = transactions.find((item) => item.id === txId) ?? null;
         const db = await getDb();
-        const nextSettings = await deleteTransactionAtomic(db, txId);
+        const nextSettings = await deleteTransactionAtomic(db, txId, dataEpochRef.current);
         setTransactions((prev) => prev.filter((item) => item.id !== txId));
         setSettings(nextSettings);
         if (checkIsLocked()) {
@@ -736,7 +805,11 @@ export function AppProvider({
     undoInFlightRef.current = true;
     try {
       const db = await getDb();
-      const nextSettings = await restoreDeletedTransactionAtomic(db, txToRestore);
+      const nextSettings = await restoreDeletedTransactionAtomic(
+        db,
+        txToRestore,
+        dataEpochRef.current
+      );
       setTransactions((prev) =>
         prev.some((item) => item.id === txToRestore.id) ? prev : [txToRestore, ...prev]
       );
@@ -748,7 +821,14 @@ export function AppProvider({
       } else {
         setLastDeletedTx(null);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof StaleDataError) {
+        pendingUndoEpochRef.current += 1;
+        setLastDeletedTx(null);
+        await syncSecurityFromDb().catch(() => {});
+        showToast('App data was reset or updated in another tab. Refreshing.', 'error');
+        return;
+      }
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
         setLastDeletedTx(txToRestore);
         showToast('Could not restore this entry. Please try again.', 'error', {
@@ -758,7 +838,7 @@ export function AppProvider({
     } finally {
       undoInFlightRef.current = false;
     }
-  }, [checkIsLocked, getDb, lastDeletedTx, showToast]);
+  }, [checkIsLocked, getDb, lastDeletedTx, showToast, syncSecurityFromDb]);
 
   const verifyCurrentPin = useCallback(
     async (
@@ -1122,7 +1202,7 @@ export function AppProvider({
           archived: false,
         };
         const db = await getDb();
-        await saveAccount(db, account, true);
+        await saveAccount(db, account, true, dataEpochRef.current);
         setAccounts((prev) => [...prev, account]);
         setSettings((prev) => ({ ...prev, lastUsedAccountId: account.id }));
         showToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
@@ -1139,7 +1219,7 @@ export function AppProvider({
         if (!target) return;
         const updated: BankAccount = { ...target, name: trimmed };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
       }),
     [accounts, getDb, runWithErrorToast]
@@ -1157,7 +1237,7 @@ export function AppProvider({
         );
         const updated: BankAccount = { ...target, startingBalancePaise };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
       }),
@@ -1171,7 +1251,7 @@ export function AppProvider({
         if (!target || target.deleted) return;
         const updated: BankAccount = { ...target, archived };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
@@ -1184,7 +1264,12 @@ export function AppProvider({
         const target = accounts.find((a) => a.id === id);
         if (!target || !target.archived || target.deleted) return;
         const db = await getDb();
-        const result = await softDeleteAccountAtomic(db, id, new Date().toISOString());
+        const result = await softDeleteAccountAtomic(
+          db,
+          id,
+          new Date().toISOString(),
+          dataEpochRef.current
+        );
         if (!result) return;
         setAccounts((prev) => prev.map((a) => (a.id === id ? result.account : a)));
         setSettings(result.settings);
@@ -1210,7 +1295,7 @@ export function AppProvider({
           isDefault: false,
         };
         const db = await getDb();
-        await saveCategory(db, category);
+        await saveCategory(db, category, dataEpochRef.current);
         setCategories((prev) => [...prev, category]);
       }),
     [categories, getDb, runWithErrorToast]
@@ -1225,7 +1310,7 @@ export function AppProvider({
         if (!target) return;
         const updated: Category = { ...target, name: trimmed };
         const db = await getDb();
-        await saveCategory(db, updated);
+        await saveCategory(db, updated, dataEpochRef.current);
         setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
       }),
     [categories, getDb, runWithErrorToast]
@@ -1238,7 +1323,7 @@ export function AppProvider({
         if (!target) return;
         const updated: Category = { ...target, hidden };
         const db = await getDb();
-        await saveCategory(db, updated);
+        await saveCategory(db, updated, dataEpochRef.current);
         setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
       }),
     [categories, getDb, runWithErrorToast]
@@ -1256,7 +1341,7 @@ export function AppProvider({
         }
         const nextList = [...settings[field], trimmed];
         const db = await getDb();
-        const nextSettings = await saveSettings(db, { [field]: nextList });
+        const nextSettings = await saveSettings(db, { [field]: nextList }, dataEpochRef.current);
         setSettings(nextSettings);
         return trimmed;
       }),
@@ -1281,7 +1366,11 @@ export function AppProvider({
 
         if (result.method !== 'cancelled') {
           const db = await getDb();
-          const nextSettings = await markBackupOrExportCompleted(db, new Date().toISOString());
+          const nextSettings = await markBackupOrExportCompleted(
+            db,
+            new Date().toISOString(),
+            dataEpochRef.current
+          );
           setSettings(nextSettings);
           setBackupDismissed(false);
           showToast(
@@ -1309,7 +1398,11 @@ export function AppProvider({
         });
         const filename = downloadJsonBackup(payload);
         const db = await getDb();
-        const nextSettings = await markBackupOrExportCompleted(db, exportedAt);
+        const nextSettings = await markBackupOrExportCompleted(
+          db,
+          exportedAt,
+          dataEpochRef.current
+        );
         setSettings(nextSettings);
         setBackupDismissed(false);
         showToast(`Downloaded backup ${filename}.`);
@@ -1324,6 +1417,10 @@ export function AppProvider({
         async () => {
           const db = await getDb();
           const restored = await restoreBackupAtomic(db, payload);
+          pendingUndoEpochRef.current += 1;
+          setLastDeletedTx(null);
+          dataEpochRef.current = restored.dataEpoch;
+          setDataEpoch(restored.dataEpoch);
           setAccounts(restored.accounts);
           setCategories(restored.categories);
           setTransactions(restored.transactions);
@@ -1333,14 +1430,16 @@ export function AppProvider({
           setPreselectedAccountId(null);
           setSaveBanner(null);
           setFiltersState(INITIAL_FILTERS);
+          setManageJumpTarget(null);
           const visibleAccountsCount = restored.accounts.filter((a) => !a.deleted).length;
+          postDataChanged();
           showToast(
             `Restored ${visibleAccountsCount} accounts and ${restored.transactions.length} transactions.`
           );
           setView('home');
         }
       ),
-    [getDb, runWithErrorToast, showToast]
+    [getDb, postDataChanged, runWithErrorToast, showToast]
   );
 
   const clearAllData = useCallback(
@@ -1361,6 +1460,8 @@ export function AppProvider({
         resetThrottleState();
         setPinModalMode(null);
         themeToggledDuringInitRef.current = false;
+        dataEpochRef.current = reset.dataEpoch;
+        setDataEpoch(reset.dataEpoch);
         setAccounts(reset.accounts);
         setCategories(reset.categories);
         setTransactions(reset.transactions);
@@ -1371,8 +1472,9 @@ export function AppProvider({
         setSaveBanner(null);
         setFiltersState(INITIAL_FILTERS);
         setSelectedMonthState(getCurrentMonthYM());
+        setManageJumpTarget(null);
         setView('home');
-        postSecurityChanged();
+        postDataChanged();
         showToast('All app data cleared. Starting fresh.', 'success');
         return { ok: true };
       } catch {
@@ -1381,7 +1483,7 @@ export function AppProvider({
     },
     [
       getDb,
-      postSecurityChanged,
+      postDataChanged,
       resetThrottleState,
       showToast,
       updateUnlocked,
@@ -1410,6 +1512,7 @@ export function AppProvider({
       hasPin,
       isUnlocked,
       isLocked,
+      dataEpoch,
       pinModalMode,
       failedPinAttempts,
       pinCooldownUntil,
@@ -1476,6 +1579,7 @@ export function AppProvider({
       hasPin,
       isUnlocked,
       isLocked,
+      dataEpoch,
       pinModalMode,
       failedPinAttempts,
       pinCooldownUntil,

@@ -29,6 +29,7 @@ import {
   saveSecurityRecord,
   saveSettings,
   softDeleteAccountAtomic,
+  StaleDataError,
   updateTransactionAtomic,
   type MomExpenseDbSchema,
 } from '../../src/storage/db';
@@ -700,5 +701,30 @@ describe('IndexedDB persistence layer', () => {
       failedMasterAttempts: 0,
       masterCooldownUntil: 0,
     });
+  });
+
+  it('rejects stale-epoch writes with StaleDataError after clearAllDataAtomic', async () => {
+    const db = await createTestDb();
+    const initial = await loadAppState(db);
+    await saveAccount(db, makeAccount({ id: 'acc-1' }), true, initial.dataEpoch);
+    const tx = makeTransaction({ id: 'tx-1', accountId: 'acc-1' });
+    await createTransactionAtomic(db, tx, initial.dataEpoch);
+
+    const reset = await clearAllDataAtomic(db);
+    expect(reset.dataEpoch).not.toBe(initial.dataEpoch);
+
+    await expect(
+      updateTransactionAtomic(db, { ...tx, note: 'Resurrected' }, initial.dataEpoch)
+    ).rejects.toBeInstanceOf(StaleDataError);
+    await expect(
+      restoreDeletedTransactionAtomic(db, tx, initial.dataEpoch)
+    ).rejects.toBeInstanceOf(StaleDataError);
+    await expect(
+      saveAccount(db, makeAccount({ id: 'acc-2' }), false, initial.dataEpoch)
+    ).rejects.toBeInstanceOf(StaleDataError);
+
+    const after = await loadAppState(db);
+    expect(after.accounts).toEqual([]);
+    expect(after.transactions).toEqual([]);
   });
 });

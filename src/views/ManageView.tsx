@@ -31,6 +31,7 @@ export function ManageView() {
     manageJumpTarget,
     hasPin,
     isLocked,
+    dataEpoch,
     masterCooldownUntil,
     clearManageJumpTarget,
     navigate,
@@ -84,6 +85,20 @@ export function ManageView() {
     el?.scrollIntoView?.({ behavior: 'auto', block: 'start' });
     clearManageJumpTarget();
   }, [manageJumpTarget, clearManageJumpTarget]);
+
+  useEffect(() => {
+    setEditingAccountId(null);
+    setRenameAccError('');
+    setAdjustAccountId(null);
+    setAdjustAccError('');
+    setArchiveConfirmAccountId(null);
+    setDeleteConfirmAccountId(null);
+    setClearDataOpen(false);
+    setEditingCategoryId(null);
+    setRenameCatError('');
+    setRestoreConfirmPayload(null);
+    setRestoreError('');
+  }, [dataEpoch]);
 
   useEffect(() => {
     if (isLocked) {
