@@ -47,7 +47,7 @@ export function computeAdjustedStartingBalancePaise(
 }
 
 /**
- * Sums current balances across all non-archived bank accounts.
+ * Sums current balances across all non-archived, non-deleted bank accounts.
  */
 export function computeTotalActiveBalancePaise(
   accounts: BankAccount[],
@@ -55,7 +55,7 @@ export function computeTotalActiveBalancePaise(
 ): number {
   let total = 0;
   for (const account of accounts) {
-    if (!account.archived) {
+    if (!account.archived && !account.deleted) {
       total += computeAccountBalancePaise(account, transactions);
     }
   }
@@ -162,7 +162,7 @@ export function isBackupReminderDue(
   transactions: Transaction[],
   now: Date = new Date()
 ): { due: boolean; daysSince: number } {
-  const hasActiveAccount = accounts.some((a) => !a.archived);
+  const hasActiveAccount = accounts.some((a) => !a.archived && !a.deleted);
   if (!hasActiveAccount) {
     return { due: false, daysSince: 0 };
   }

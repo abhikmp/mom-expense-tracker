@@ -78,7 +78,7 @@ export function buildTransactionsCsv(
       tx.date,
       tx.type,
       tx.direction,
-      acc ? acc.name : 'Unknown',
+      acc ? (acc.deleted ? `${acc.name} (Deleted)` : acc.name) : 'Unknown',
       categoryName,
       tx.mode || '',
       formatDecimalRupeesPlain(tx.amountPaise),
@@ -100,7 +100,9 @@ export function buildBalancesCsv(
   transactions: Transaction[],
   asOfDate: string
 ): string {
-  const rows = accounts.map((acc) =>
+  const rows = accounts
+    .filter((acc) => !acc.deleted)
+    .map((acc) =>
     [
       acc.name,
       acc.archived ? 'Archived' : 'Active',

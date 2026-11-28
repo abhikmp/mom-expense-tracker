@@ -118,6 +118,24 @@ describe('validateBackupPayload', () => {
     (p.transactions[0] as unknown as Record<string, unknown>).type = 'refund';
     expect(validateBackupPayload(p).valid).toBe(false);
   });
+
+  it('accepts accounts with optional deleted and deletedAt fields', () => {
+    const p = makeValidPayload();
+    p.accounts[0].archived = true;
+    p.accounts[0].deleted = true;
+    p.accounts[0].deletedAt = '2026-11-28T10:00:00Z';
+    expect(validateBackupPayload(p).valid).toBe(true);
+  });
+
+  it('rejects non-boolean deleted or non-string deletedAt on backup accounts', () => {
+    const pBadDeleted = makeValidPayload();
+    (pBadDeleted.accounts[0] as unknown as Record<string, unknown>).deleted = 'yes';
+    expect(validateBackupPayload(pBadDeleted).valid).toBe(false);
+
+    const pBadDeletedAt = makeValidPayload();
+    (pBadDeletedAt.accounts[0] as unknown as Record<string, unknown>).deletedAt = 123;
+    expect(validateBackupPayload(pBadDeletedAt).valid).toBe(false);
+  });
 });
 
 describe('slugifyAccountName', () => {

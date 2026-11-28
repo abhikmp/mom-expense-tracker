@@ -146,9 +146,20 @@ describe('account balance calculations', () => {
     expect(computeAccountBalancePaise(accounts[1], transactions)).toBe(0);
   });
 
-  it('computes total active balance excluding archived accounts', () => {
-    // 130000 + 0 = 130000 (excludes acc-old's 900000)
-    expect(computeTotalActiveBalancePaise(accounts, transactions)).toBe(130000);
+  it('computes total active balance excluding archived and deleted accounts', () => {
+    // 130000 + 0 = 130000 (excludes acc-old's 900000 and acc-del's 50000)
+    const withDeleted: BankAccount[] = [
+      ...accounts,
+      {
+        id: 'acc-del',
+        name: 'Deleted Bank',
+        startingBalancePaise: 50000,
+        createdAt: '2025-01-01T09:00:00Z',
+        archived: false,
+        deleted: true,
+      },
+    ];
+    expect(computeTotalActiveBalancePaise(withDeleted, transactions)).toBe(130000);
   });
 
   it('computes adjusted startingBalancePaise even when negative', () => {
@@ -254,14 +265,25 @@ describe('getSortedTransactions and filterTransactions', () => {
 describe('isBackupReminderDue', () => {
   const now = new Date('2026-11-26T12:00:00Z');
 
-  it('returns due: false when there are 0 active accounts', () => {
+  it('returns due: false when there are 0 active accounts (including deleted)', () => {
     const settings: AppSettings = {
       ...DEFAULT_SETTINGS,
       changesSinceLastBackup: 50,
       lastBackupOrExportAt: '2026-01-01T00:00:00Z',
     };
     const archivedOnly = accounts.filter((a) => a.archived);
+    const deletedOnly: BankAccount[] = [
+      {
+        id: 'acc-del',
+        name: 'Deleted Bank',
+        startingBalancePaise: 50000,
+        createdAt: '2025-01-01T09:00:00Z',
+        archived: false,
+        deleted: true,
+      },
+    ];
     expect(isBackupReminderDue(settings, archivedOnly, transactions, now).due).toBe(false);
+    expect(isBackupReminderDue(settings, deletedOnly, transactions, now).due).toBe(false);
     expect(isBackupReminderDue(settings, [], transactions, now).due).toBe(false);
   });
 

@@ -115,6 +115,33 @@ describe('buildTransactionsCsv', () => {
     expect(csv).toContain('2026-11-24,transfer,outgoing,Old ICICI,,GPay,100.00,-100.00,');
     expect(csv).toContain('2026-11-23,expense,outgoing,Old ICICI,Gifts (Old),Cash,150.00,-150.00,Diwali gift');
   });
+
+  it('labels soft-deleted accounts with (Deleted) in Account column', () => {
+    const deletedAcc: BankAccount = {
+      id: 'acc-del',
+      name: 'Closed Axis',
+      startingBalancePaise: 0,
+      createdAt: '2026-08-01T09:00:00Z',
+      archived: true,
+      deleted: true,
+      deletedAt: '2026-11-28T10:00:00Z',
+    };
+    const delTx: Transaction = {
+      id: 'tx-del',
+      type: 'expense',
+      direction: 'outgoing',
+      amountPaise: 20000,
+      accountId: 'acc-del',
+      categoryId: 'cat-groceries',
+      mode: 'Card',
+      date: '2026-11-20',
+      note: 'Final bill',
+      createdAt: '2026-11-20T10:00:00Z',
+      updatedAt: '2026-11-20T10:00:00Z',
+    };
+    const csv = buildTransactionsCsv([delTx], [...ACCOUNTS, deletedAcc], CATEGORIES);
+    expect(csv).toContain('2026-11-20,expense,outgoing,Closed Axis (Deleted),Groceries,Card,200.00,-200.00,Final bill');
+  });
 });
 
 describe('buildBalancesCsv', () => {
@@ -127,6 +154,22 @@ describe('buildBalancesCsv', () => {
       'SBI Savings,Active,1000.00,1204.50,2026-11-26',
       'Old ICICI,Archived,500.00,250.00,2026-11-26',
     ]);
+  });
+
+  it('excludes soft-deleted accounts from bank balances CSV', () => {
+    const withDeleted: BankAccount[] = [
+      ...ACCOUNTS,
+      {
+        id: 'acc-del',
+        name: 'Closed Axis',
+        startingBalancePaise: 50000,
+        createdAt: '2026-08-01T09:00:00Z',
+        archived: true,
+        deleted: true,
+      },
+    ];
+    const csv = buildBalancesCsv(withDeleted, TRANSACTIONS, '2026-11-26');
+    expect(csv).not.toContain('Closed Axis');
   });
 });
 

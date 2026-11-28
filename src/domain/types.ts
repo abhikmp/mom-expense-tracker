@@ -15,6 +15,8 @@ export interface BankAccount {
   startingBalancePaise: number;
   createdAt: string;
   archived: boolean;
+  deleted?: boolean;
+  deletedAt?: string;
 }
 
 export interface Category {
