@@ -491,6 +491,18 @@ export function AppProvider({
     setView('home');
   }, []);
 
+  const applyDataRefresh = useCallback((loaded: AppDbState) => {
+    pendingUndoEpochRef.current += 1;
+    setLastDeletedTx(null);
+    themeToggledDuringInitRef.current = false;
+    dataEpochRef.current = loaded.dataEpoch;
+    setDataEpoch(loaded.dataEpoch);
+    setAccounts(loaded.accounts);
+    setCategories(loaded.categories);
+    setTransactions(loaded.transactions);
+    setSettings(loaded.settings);
+  }, []);
+
   const postSecurityChanged = useCallback(() => {
     try {
       broadcastChannelRef.current?.postMessage({ type: 'security-changed' });
@@ -507,70 +519,78 @@ export function AppProvider({
     }
   }, []);
 
-  const syncSecurityFromDb = useCallback(async (): Promise<SecurityRecord | null> => {
-    const db = await getDb();
-    const [latest, latestThrottle, latestEpoch] = await Promise.all([
-      loadSecurityRecord(db),
-      loadSecurityThrottle(db),
-      loadDataEpoch(db),
-    ]);
-    const current = securityRecordRef.current;
+  const syncSecurityFromDb = useCallback(
+    async (forceDataReload: boolean = false): Promise<SecurityRecord | null> => {
+      const db = await getDb();
+      const [latest, latestThrottle, latestEpoch] = await Promise.all([
+        loadSecurityRecord(db),
+        loadSecurityThrottle(db),
+        loadDataEpoch(db),
+      ]);
+      const current = securityRecordRef.current;
+      const epochChanged = latestEpoch !== dataEpochRef.current;
 
-    if (latestEpoch !== dataEpochRef.current) {
-      const loaded = await loadAppState(db);
-      applyCrossTabDataSync(loaded);
-      if (!latest) {
-        securityRecordRef.current = null;
-        setSecurityRecord(null);
-        updateUnlocked(false);
-        backgroundedAtRef.current = null;
-        setPinModalMode(null);
-      } else {
-        securityRecordRef.current = latest;
-        setSecurityRecord(latest);
-        if (!current || current.updatedAt !== latest.updatedAt) {
+      if (epochChanged || forceDataReload) {
+        const loaded = await loadAppState(db);
+        if (epochChanged) {
+          applyCrossTabDataSync(loaded);
+        } else {
+          applyDataRefresh(loaded);
+        }
+        if (!latest) {
+          securityRecordRef.current = null;
+          setSecurityRecord(null);
           updateUnlocked(false);
           backgroundedAtRef.current = null;
           setPinModalMode(null);
+        } else {
+          securityRecordRef.current = latest;
+          setSecurityRecord(latest);
+          if (!current || current.updatedAt !== latest.updatedAt) {
+            updateUnlocked(false);
+            backgroundedAtRef.current = null;
+            setPinModalMode(null);
+          }
         }
+        applyThrottleState(latestThrottle);
+        return latest;
       }
-      applyThrottleState(latestThrottle);
-      return latest;
-    }
 
-    if (!latest) {
-      if (current !== null) {
-        securityRecordRef.current = null;
-        setSecurityRecord(null);
+      if (!latest) {
+        if (current !== null) {
+          securityRecordRef.current = null;
+          setSecurityRecord(null);
+          updateUnlocked(false);
+          backgroundedAtRef.current = null;
+          setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+        }
+        applyThrottleState(latestThrottle);
+        return null;
+      }
+
+      if (!current || current.updatedAt !== latest.updatedAt) {
+        pendingUndoEpochRef.current += 1;
+        securityRecordRef.current = latest;
+        setSecurityRecord(latest);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
-        setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+        setLastDeletedTx(null);
+        setPinModalMode((prev) =>
+          prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
+            ? null
+            : prev
+        );
+        if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
+          setView('home');
+          setSelectedBankId(null);
+        }
       }
+
       applyThrottleState(latestThrottle);
-      return null;
-    }
-
-    if (!current || current.updatedAt !== latest.updatedAt) {
-      pendingUndoEpochRef.current += 1;
-      securityRecordRef.current = latest;
-      setSecurityRecord(latest);
-      updateUnlocked(false);
-      backgroundedAtRef.current = null;
-      setLastDeletedTx(null);
-      setPinModalMode((prev) =>
-        prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
-          ? null
-          : prev
-      );
-      if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
-        setView('home');
-        setSelectedBankId(null);
-      }
-    }
-
-    applyThrottleState(latestThrottle);
-    return latest;
-  }, [applyCrossTabDataSync, applyThrottleState, getDb, updateUnlocked]);
+      return latest;
+    },
+    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, updateUnlocked]
+  );
 
   useEffect(() => {
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
@@ -678,7 +698,7 @@ export function AppProvider({
         if (error instanceof StaleDataError) {
           pendingUndoEpochRef.current += 1;
           setLastDeletedTx(null);
-          await syncSecurityFromDb().catch(() => {});
+          await syncSecurityFromDb(true).catch(() => {});
           showToast('App data was reset or updated in another tab. Refreshing.', 'error');
           throw error;
         }
@@ -825,7 +845,7 @@ export function AppProvider({
       if (error instanceof StaleDataError) {
         pendingUndoEpochRef.current += 1;
         setLastDeletedTx(null);
-        await syncSecurityFromDb().catch(() => {});
+        await syncSecurityFromDb(true).catch(() => {});
         showToast('App data was reset or updated in another tab. Refreshing.', 'error');
         return;
       }

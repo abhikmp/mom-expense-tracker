@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppProvider, useApp } from '../../src/state/AppContext';
+import { AppShell } from '../../src/App';
 import { TopBar } from '../../src/components/TopBar';
 import { BottomNav } from '../../src/components/BottomNav';
 import { Banners } from '../../src/components/Banners';
@@ -1532,6 +1533,50 @@ describe('Banners and AppContext state flows', () => {
     verifyDb.close();
     expect(persisted.accounts).toEqual([]);
     expect(persisted.transactions).toEqual([]);
+  });
+
+  it('reloads data and closes stale EditTransactionDialog when saving a transaction deleted in another tab', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-1',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    const txRecord = makeTx({ id: 'tx-1', accountId: 'acc-1', note: 'Morning Milk' });
+    await createTransactionAtomic(db, txRecord);
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <AppShell />
+      </AppProvider>
+    );
+
+    const txRowBtn = await screen.findByRole('button', { name: /Morning Milk/i });
+    await user.click(txRowBtn);
+
+    expect(screen.getByRole('dialog', { name: 'Edit Transaction' })).toBeInTheDocument();
+
+    // Another tab deletes the transaction without rotating dataEpoch
+    const externalDb = await openAppDb(dbName);
+    await dbModule.deleteTransactionAtomic(externalDb, 'tx-1');
+    externalDb.close();
+
+    await user.type(screen.getByLabelText('Note'), ' updated');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Edit Transaction' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /Morning Milk/i })).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'App data was reset or updated in another tab. Refreshing.'
+    );
   });
 });
 
