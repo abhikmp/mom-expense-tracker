@@ -33,6 +33,7 @@ import {
   verifySecret,
 } from '../security/crypto';
 import {
+  clearAllDataAtomic,
   clearSecurityThrottle,
   createSecurityRecordIfAbsent,
   createTransactionAtomic,
@@ -50,6 +51,7 @@ import {
   saveCategory,
   saveSecurityRecord,
   saveSettings,
+  softDeleteAccountAtomic,
   updateTransactionAtomic,
   type MomExpenseDbSchema,
 } from '../storage/db';
@@ -136,6 +138,7 @@ export interface AppContextValue {
   renameAccount: (id: string, name: string) => Promise<void>;
   adjustAccountBalance: (id: string, desiredBalancePaise: number) => Promise<void>;
   setAccountArchived: (id: string, archived: boolean) => Promise<void>;
+  deleteAccount: (id: string) => Promise<void>;
   addCategory: (name: string) => Promise<void>;
   renameCategory: (id: string, name: string) => Promise<void>;
   setCategoryHidden: (id: string, hidden: boolean) => Promise<void>;
@@ -147,6 +150,7 @@ export interface AppContextValue {
   ) => Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }>;
   downloadBackup: () => Promise<void>;
   restoreBackup: (payload: BackupPayload) => Promise<void>;
+  clearAllData: (masterPassword?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 const INITIAL_FILTERS: FilterState = {
@@ -846,17 +850,20 @@ export function AppProvider({
     [getDb, postSecurityChanged, resetThrottleState, updateUnlocked, verifyCurrentPin]
   );
 
-  const verifyMasterAndProceed = useCallback(
-    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+  const verifyCurrentMaster = useCallback(
+    async (
+      masterPassword: string,
+      allowMissingRecord: boolean
+    ): Promise<
+      | { ok: true; record: SecurityRecord | null; hasThrottle: boolean }
+      | { ok: false; error: string }
+    > => {
       if (masterCooldownUntil > Date.now()) {
         const remainingSec = Math.ceil((masterCooldownUntil - Date.now()) / 1000);
         return {
           ok: false,
           error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
         };
-      }
-      if (!masterPassword) {
-        return { ok: false, error: 'Please enter your Master Password.' };
       }
       try {
         const db = await getDb();
@@ -870,7 +877,9 @@ export function AppProvider({
         }
         applyThrottleState(latestThrottle);
         if (!latestRecord) {
-          return { ok: false, error: 'PIN lock is not set up.' };
+          return allowMissingRecord
+            ? { ok: true, record: null, hasThrottle: false }
+            : { ok: false, error: 'PIN lock is not set up.' };
         }
         if (latestThrottle.masterCooldownUntil > Date.now()) {
           const remainingSec = Math.ceil((latestThrottle.masterCooldownUntil - Date.now()) / 1000);
@@ -878,6 +887,9 @@ export function AppProvider({
             ok: false,
             error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
           };
+        }
+        if (!masterPassword) {
+          return { ok: false, error: 'Please enter your Master Password.' };
         }
         const matched = await verifySecret(masterPassword, latestRecord.masterPasswordHash);
         if (!matched) {
@@ -897,31 +909,46 @@ export function AppProvider({
           latestThrottle.pinCooldownUntil > 0 ||
           latestThrottle.failedMasterAttempts > 0 ||
           latestThrottle.masterCooldownUntil > 0;
-        if (hasThrottle) {
-          try {
-            await clearSecurityThrottle(db, 'all');
-            postSecurityChanged();
-          } catch {
-            // Best-effort throttle clear after verified recovery
-          }
-        }
-        resetThrottleState();
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        setPinModalMode('reset-pin');
-        return { ok: true };
+        return { ok: true, record: latestRecord, hasThrottle };
       } catch {
         return { ok: false, error: 'Could not verify credentials. Please try again.' };
       }
     },
+    [applyThrottleState, getDb, masterCooldownUntil, postSecurityChanged]
+  );
+
+  const verifyMasterAndProceed = useCallback(
+    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!masterPassword && masterCooldownUntil <= Date.now()) {
+        return { ok: false, error: 'Please enter your Master Password.' };
+      }
+      const auth = await verifyCurrentMaster(masterPassword, false);
+      if (!auth.ok) {
+        return { ok: false, error: auth.error };
+      }
+      if (auth.hasThrottle) {
+        try {
+          const db = await getDb();
+          await clearSecurityThrottle(db, 'all');
+          postSecurityChanged();
+        } catch {
+          // Best-effort throttle clear after verified recovery
+        }
+      }
+      resetThrottleState();
+      backgroundedAtRef.current =
+        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+      updateUnlocked(true);
+      setPinModalMode('reset-pin');
+      return { ok: true };
+    },
     [
-      applyThrottleState,
       getDb,
       masterCooldownUntil,
       postSecurityChanged,
       resetThrottleState,
       updateUnlocked,
+      verifyCurrentMaster,
     ]
   );
 
@@ -1141,7 +1168,7 @@ export function AppProvider({
     async (id: string, archived: boolean): Promise<void> =>
       runWithErrorToast('Could not update bank account status. Please try again.', async () => {
         const target = accounts.find((a) => a.id === id);
-        if (!target) return;
+        if (!target || target.deleted) return;
         const updated: BankAccount = { ...target, archived };
         const db = await getDb();
         await saveAccount(db, updated, false);
@@ -1149,6 +1176,24 @@ export function AppProvider({
         showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
     [accounts, getDb, runWithErrorToast, showToast]
+  );
+
+  const deleteAccount = useCallback(
+    async (id: string): Promise<void> =>
+      runWithErrorToast('Could not delete bank account. Please try again.', async () => {
+        const target = accounts.find((a) => a.id === id);
+        if (!target || !target.archived || target.deleted) return;
+        const db = await getDb();
+        const result = await softDeleteAccountAtomic(db, id, new Date().toISOString());
+        if (!result) return;
+        setAccounts((prev) => prev.map((a) => (a.id === id ? result.account : a)));
+        setSettings(result.settings);
+        if (selectedBankId === id) {
+          setSelectedBankId(null);
+        }
+        showToast(`Deleted ${target.name}. Historical transactions remain intact.`);
+      }),
+    [accounts, getDb, runWithErrorToast, selectedBankId, showToast]
   );
 
   const addCategory = useCallback(
@@ -1288,13 +1333,60 @@ export function AppProvider({
           setPreselectedAccountId(null);
           setSaveBanner(null);
           setFiltersState(INITIAL_FILTERS);
+          const visibleAccountsCount = restored.accounts.filter((a) => !a.deleted).length;
           showToast(
-            `Restored ${restored.accounts.length} accounts and ${restored.transactions.length} transactions.`
+            `Restored ${visibleAccountsCount} accounts and ${restored.transactions.length} transactions.`
           );
           setView('home');
         }
       ),
     [getDb, runWithErrorToast, showToast]
+  );
+
+  const clearAllData = useCallback(
+    async (masterPassword: string = ''): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const auth = await verifyCurrentMaster(masterPassword, true);
+      if (!auth.ok) {
+        return { ok: false, error: auth.error };
+      }
+      try {
+        const db = await getDb();
+        const reset = await clearAllDataAtomic(db);
+        pendingUndoEpochRef.current += 1;
+        setLastDeletedTx(null);
+        securityRecordRef.current = null;
+        setSecurityRecord(null);
+        updateUnlocked(false);
+        backgroundedAtRef.current = null;
+        resetThrottleState();
+        setPinModalMode(null);
+        themeToggledDuringInitRef.current = false;
+        setAccounts(reset.accounts);
+        setCategories(reset.categories);
+        setTransactions(reset.transactions);
+        setSettings(reset.settings);
+        setBackupDismissed(false);
+        setSelectedBankId(null);
+        setPreselectedAccountId(null);
+        setSaveBanner(null);
+        setFiltersState(INITIAL_FILTERS);
+        setSelectedMonthState(getCurrentMonthYM());
+        setView('home');
+        postSecurityChanged();
+        showToast('All app data cleared. Starting fresh.', 'success');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not clear app data. Please try again.' };
+      }
+    },
+    [
+      getDb,
+      postSecurityChanged,
+      resetThrottleState,
+      showToast,
+      updateUnlocked,
+      verifyCurrentMaster,
+    ]
   );
 
   const value = useMemo<AppContextValue>(
@@ -1354,6 +1446,7 @@ export function AppProvider({
       renameAccount,
       adjustAccountBalance,
       setAccountArchived,
+      deleteAccount,
       addCategory,
       renameCategory,
       setCategoryHidden,
@@ -1361,6 +1454,7 @@ export function AppProvider({
       exportCsv,
       downloadBackup,
       restoreBackup,
+      clearAllData,
     }),
     [
       loading,
@@ -1418,6 +1512,7 @@ export function AppProvider({
       renameAccount,
       adjustAccountBalance,
       setAccountArchived,
+      deleteAccount,
       addCategory,
       renameCategory,
       setCategoryHidden,
@@ -1425,6 +1520,7 @@ export function AppProvider({
       exportCsv,
       downloadBackup,
       restoreBackup,
+      clearAllData,
     ]
   );
 
