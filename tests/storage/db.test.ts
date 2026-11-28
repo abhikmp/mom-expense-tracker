@@ -10,6 +10,7 @@ import {
   type Transaction,
 } from '../../src/domain/types';
 import {
+  clearAllDataAtomic,
   clearSecurityThrottle,
   createSecurityRecordIfAbsent,
   createTransactionAtomic,
@@ -27,6 +28,7 @@ import {
   saveCategory,
   saveSecurityRecord,
   saveSettings,
+  softDeleteAccountAtomic,
   updateTransactionAtomic,
   type MomExpenseDbSchema,
 } from '../../src/storage/db';
@@ -590,6 +592,107 @@ describe('IndexedDB persistence layer', () => {
 
     await recordFailedAttemptAtomic(db, 'master', 300_005);
     await saveSecurityRecord(db, { ...lockRecord, updatedAt: '2026-11-27T12:05:00.000Z' });
+    await expect(loadSecurityThrottle(db)).resolves.toEqual({
+      key: 'throttle',
+      failedPinAttempts: 0,
+      pinCooldownUntil: 0,
+      failedMasterAttempts: 0,
+      masterCooldownUntil: 0,
+    });
+  });
+
+  it('softDeleteAccountAtomic marks account deleted while preserving transactions and clears matching lastUsedAccountId', async () => {
+    const db = await createTestDb();
+    await loadAppState(db);
+
+    const accKeep = makeAccount({ id: 'acc-keep', name: 'SBI Savings', archived: false });
+    const accDel = makeAccount({ id: 'acc-del', name: 'Canara Old', archived: true });
+    await saveAccount(db, accKeep, false);
+    await saveAccount(db, accDel, true); // sets lastUsedAccountId = 'acc-del'
+    await createTransactionAtomic(db, makeTransaction({ id: 'tx-del', accountId: 'acc-del' }));
+
+    const result = await softDeleteAccountAtomic(db, 'acc-del', '2026-11-28T12:00:00.000Z');
+    expect(result).not.toBeNull();
+    expect(result?.account).toMatchObject({
+      id: 'acc-del',
+      archived: true,
+      deleted: true,
+      deletedAt: '2026-11-28T12:00:00.000Z',
+    });
+    expect(result?.settings.lastUsedAccountId).toBeNull();
+
+    const loaded = await loadAppState(db);
+    expect(loaded.transactions).toHaveLength(1);
+    expect(loaded.transactions[0].accountId).toBe('acc-del');
+    expect(loaded.accounts.find((a) => a.id === 'acc-del')?.deleted).toBe(true);
+
+    // Returns null for missing account
+    await expect(
+      softDeleteAccountAtomic(db, 'acc-missing', '2026-11-28T12:00:00.000Z')
+    ).resolves.toBeNull();
+  });
+
+  it('restoreBackupAtomic skips deleted accounts when choosing lastUsedAccountId', async () => {
+    const db = await createTestDb();
+    await loadAppState(db);
+
+    const payload: BackupPayload = {
+      _note: '',
+      schemaVersion: 1,
+      exportedAt: '2026-11-28T10:00:00.000Z',
+      accounts: [
+        makeAccount({ id: 'acc-deleted', archived: false, deleted: true }),
+        makeAccount({ id: 'acc-arch', archived: true }),
+        makeAccount({ id: 'acc-active', archived: false }),
+      ],
+      categories: DEFAULT_CATEGORIES,
+      transactions: [],
+    };
+
+    const restored = await restoreBackupAtomic(db, payload);
+    expect(restored.settings.lastUsedAccountId).toBe('acc-active');
+  });
+
+  it('clearAllDataAtomic wipes accounts, transactions, custom categories/settings, and security records back to fresh defaults', async () => {
+    const db = await createTestDb();
+    await loadAppState(db);
+
+    await saveAccount(db, makeAccount({ id: 'acc-1' }), true);
+    await createTransactionAtomic(db, makeTransaction({ id: 'tx-1', accountId: 'acc-1' }));
+    await saveCategory(db, {
+      id: 'cat-custom',
+      name: 'Gifts',
+      hidden: false,
+      sortOrder: 7,
+      isDefault: false,
+    });
+    await saveSettings(db, {
+      theme: 'dark',
+      expensePaymentModes: ['GPay', 'Cash', 'Card', 'Crypto'],
+      lastBackupOrExportAt: '2026-11-20T00:00:00.000Z',
+      changesSinceLastBackup: 12,
+    });
+    await saveSecurityRecord(db, {
+      key: 'lock',
+      pinHash: { algorithm: 'PBKDF2-SHA256', iterations: 100_000, saltB64: 'YQ==', hashB64: 'Yg==' },
+      masterPasswordHash: { algorithm: 'PBKDF2-SHA256', iterations: 100_000, saltB64: 'Yw==', hashB64: 'ZA==' },
+      updatedAt: '2026-11-27T12:00:00.000Z',
+    });
+    await recordFailedAttemptAtomic(db, 'master', 500_000);
+
+    const reset = await clearAllDataAtomic(db);
+
+    expect(reset.accounts).toEqual([]);
+    expect(reset.transactions).toEqual([]);
+    expect(reset.categories).toEqual(DEFAULT_CATEGORIES);
+    expect(reset.settings).toEqual(DEFAULT_SETTINGS);
+
+    const reloaded = await loadAppState(db);
+    expect(reloaded.accounts).toEqual([]);
+    expect(reloaded.transactions).toEqual([]);
+    expect(reloaded.categories).toEqual(DEFAULT_CATEGORIES);
+    expect(reloaded.settings).toEqual(DEFAULT_SETTINGS);
+    await expect(loadSecurityRecord(db)).resolves.toBeNull();
     await expect(loadSecurityThrottle(db)).resolves.toEqual({
       key: 'throttle',
       failedPinAttempts: 0,

@@ -280,6 +280,46 @@ export async function saveAccount(
 }
 
 /**
+ * Soft-deletes a bank account (marking `archived: true` and `deleted: true`) while preserving
+ * all historical transactions, and clears `lastUsedAccountId` if it referenced the deleted account.
+ */
+export async function softDeleteAccountAtomic(
+  db: IDBPDatabase<MomExpenseDbSchema>,
+  accountId: string,
+  deletedAtIso: string
+): Promise<{ account: BankAccount; settings: AppSettings } | null> {
+  const tx = db.transaction(['accounts', 'settings'], 'readwrite');
+  const accountsStore = tx.objectStore('accounts');
+  const settingsStore = tx.objectStore('settings');
+
+  const existing = await accountsStore.get(accountId);
+  if (!existing) {
+    await tx.done;
+    return null;
+  }
+
+  const updated: BankAccount = {
+    ...existing,
+    archived: true,
+    deleted: true,
+    deletedAt: deletedAtIso,
+  };
+  await accountsStore.put(updated);
+
+  const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
+  const nextSettings: AppSettings =
+    current.lastUsedAccountId === accountId
+      ? { ...current, lastUsedAccountId: null }
+      : current;
+  if (current.lastUsedAccountId === accountId) {
+    await settingsStore.put(toSettingsRecord(nextSettings));
+  }
+  await tx.done;
+
+  return { account: updated, settings: nextSettings };
+}
+
+/**
  * Saves a category record (create, rename, or toggle hidden while preserving `id`).
  */
 export async function saveCategory(
@@ -360,7 +400,7 @@ export async function restoreBackupAtomic(
     ...transactions.map((item) => transactionsStore.put(item)),
   ]);
 
-  const firstActiveAccount = accounts.find((account) => !account.archived);
+  const firstActiveAccount = accounts.find((account) => !account.archived && !account.deleted);
   const nextSettings: AppSettings = {
     ...currentSettings,
     expensePaymentModes: valid.expensePaymentModes
@@ -577,4 +617,45 @@ export async function restoreDeletedTransactionAtomic(
   await tx.done;
 
   return nextSettings;
+}
+
+/**
+ * Atomically clears all stored accounts, transactions, custom categories/settings, and security
+ * credentials/throttles, then seeds default categories and settings for a fresh start.
+ */
+export async function clearAllDataAtomic(
+  db: IDBPDatabase<MomExpenseDbSchema>
+): Promise<AppDbState> {
+  const tx = db.transaction(
+    ['accounts', 'categories', 'transactions', 'settings', 'security'],
+    'readwrite'
+  );
+  const accountsStore = tx.objectStore('accounts');
+  const categoriesStore = tx.objectStore('categories');
+  const transactionsStore = tx.objectStore('transactions');
+  const settingsStore = tx.objectStore('settings');
+  const securityStore = tx.objectStore('security');
+
+  await Promise.all([
+    accountsStore.clear(),
+    categoriesStore.clear(),
+    transactionsStore.clear(),
+    settingsStore.clear(),
+    securityStore.clear(),
+  ]);
+
+  const categories = DEFAULT_CATEGORIES.map((category) => ({ ...category }));
+  const settings = cloneDefaultSettings();
+  await Promise.all([
+    ...categories.map((category) => categoriesStore.put(category)),
+    settingsStore.put(toSettingsRecord(settings)),
+  ]);
+  await tx.done;
+
+  return {
+    accounts: [],
+    categories: sortCategories(categories),
+    transactions: [],
+    settings,
+  };
 }
