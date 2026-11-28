@@ -77,7 +77,7 @@ function EditTransactionForm({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const txAccounts = accounts.filter((a) => !a.archived || a.id === tx.accountId);
+  const txAccounts = accounts.filter((a) => (!a.archived && !a.deleted) || a.id === tx.accountId);
   const txCategories = categories.filter((c) => !c.hidden || c.id === tx.categoryId);
 
   const baseModeOpts = getBaseModeOptions(typeKey, settings);
@@ -252,7 +252,7 @@ function EditTransactionForm({
             {txAccounts.map((acc) => (
               <option key={acc.id} value={acc.id}>
                 {acc.name}
-                {acc.archived ? ' (Archived)' : ''}
+                {acc.deleted ? ' (Deleted)' : acc.archived ? ' (Archived)' : ''}
               </option>
             ))}
           </select>

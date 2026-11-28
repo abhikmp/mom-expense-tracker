@@ -420,4 +420,77 @@ describe('HomeView & BankHistoryView', () => {
     });
     expect(screen.getByText('No bank accounts added yet')).toBeInTheDocument();
   });
+
+  it('excludes deleted accounts from Home balances/account list and falls back to Home if BankHistoryView targets a deleted account', async () => {
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-active',
+      name: 'SBI Savings',
+      startingBalancePaise: 1_000_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    await saveAccount(db, {
+      id: 'acc-deleted',
+      name: 'Deleted Axis',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-10-01T08:00:00.000Z',
+      archived: false,
+      deleted: true,
+      deletedAt: '2026-11-28T08:00:00.000Z',
+    });
+    await createTransactionAtomic(
+      db,
+      makeTx({
+        id: 'tx-del-home',
+        accountId: 'acc-deleted',
+        amountPaise: 20_000,
+        note: 'Deleted axis note',
+      })
+    );
+    db.close();
+
+    function DeletedBankHarness() {
+      const { loading, openBankHistory, view } = useApp();
+      if (loading) return <div data-testid="loading">loading</div>;
+      return (
+        <div>
+          <button type="button" onClick={() => openBankHistory('acc-deleted')}>
+            Open Deleted Bank
+          </button>
+          <div data-testid="current-view">{view}</div>
+          {view === 'bank-tx' ? (
+            <BankHistoryView onEditTx={vi.fn()} />
+          ) : (
+            <HomeView onEditTx={vi.fn()} />
+          )}
+        </div>
+      );
+    }
+
+    const user = userEvent.setup();
+    render(
+      <AppProvider dbName={dbName}>
+        <DeletedBankHarness />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
+    });
+
+    const balancesSection = screen.getByRole('region', {
+      name: 'Total and Bank Account Balances',
+    });
+    expect(within(balancesSection).getAllByText('₹10,000')).toHaveLength(2);
+    expect(within(balancesSection).queryByText('Deleted Axis')).not.toBeInTheDocument();
+
+    const recentSection = screen.getByRole('region', { name: 'Last 10 Transactions' });
+    expect(within(recentSection).getByText('Deleted Acct')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Open Deleted Bank' }));
+    expect(screen.getByRole('heading', { level: 1, name: 'Expenses' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1, name: 'Deleted Axis' })).not.toBeInTheDocument();
+  });
 });

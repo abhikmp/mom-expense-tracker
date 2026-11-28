@@ -41,7 +41,10 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
   const effectivePreselected =
     preselectedAccountId !== undefined ? preselectedAccountId : contextPreselectedAccountId;
 
-  const activeAccounts = useMemo(() => accounts.filter((a) => !a.archived), [accounts]);
+  const activeAccounts = useMemo(
+    () => accounts.filter((a) => !a.archived && !a.deleted),
+    [accounts]
+  );
   const visibleCategories = useMemo(() => categories.filter((c) => !c.hidden), [categories]);
 
   const [type, setType] = useState<TransactionType>('expense');

@@ -28,7 +28,7 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
   } = useApp();
 
   const acc = selectedBankId ? accounts.find((a) => a.id === selectedBankId) : undefined;
-  if (!acc) {
+  if (!acc || acc.deleted) {
     return <HomeView onEditTx={onEditTx} />;
   }
 

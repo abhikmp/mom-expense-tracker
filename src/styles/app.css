@@ -353,16 +353,32 @@ button { touch-action: manipulation; }
 .tx-row-btn:last-child { border-bottom: 0; }
 .tx-left { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .tx-primary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 600; color: var(--color-foreground); }
-.tx-meta { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); line-height: 1.35; }
+.tx-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  line-height: 1.35;
+}
+.tx-meta-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .tx-right { flex: none; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .tx-amount { font-size: 17px; font-weight: 700; color: var(--color-foreground); white-space: nowrap; }
 .tx-amount-positive { color: var(--color-positive); }
 .tx-date { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); white-space: nowrap; }
 
 .pill { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex: none; }
+.pill-sm { min-height: 19px; padding: 1px 7px; font-size: 11px; }
 .pill-neutral { background: var(--color-muted); color: var(--color-label); }
 .pill-positive { background: var(--color-positive-bg); color: var(--color-positive-ink); }
 .pill-secondary { background: var(--color-secondary-soft); color: var(--color-secondary-ink); }
+.pill-danger { background: var(--color-destructive-bg); color: var(--color-destructive-ink); }
 
 /* ==========================================================================
    FORMS, SEGMENTED TOGGLES, CHIPS & MANAGE
