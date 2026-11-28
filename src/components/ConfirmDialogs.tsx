@@ -202,7 +202,12 @@ export function DeleteAccountConfirmDialog({
   if (!account) return null;
 
   return (
-    <DialogShell title="Delete Archived Account?" onCancel={onCancel}>
+    <DialogShell
+      title="Delete Archived Account?"
+      onCancel={() => {
+        if (!submitting) onCancel();
+      }}
+    >
       {balancePaise !== 0 && (
         <div className="banner banner-warning" style={{ marginBottom: '14px' }}>
           <div className="banner-copy">
@@ -265,12 +270,14 @@ function ClearDataForm({
   const masterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!hasPin || masterCooldownUntil <= Date.now()) return;
-    setNowMs(Date.now());
+    const now = Date.now();
+    setNowMs(now);
+    if (!hasPin || masterCooldownUntil <= now) return;
     const timer = window.setInterval(() => {
       const current = Date.now();
       setNowMs(current);
       if (current >= masterCooldownUntil) {
+        setError('');
         window.clearInterval(timer);
       }
     }, 500);
@@ -296,6 +303,7 @@ function ClearDataForm({
       if (res.ok) {
         onCancel();
       } else {
+        setNowMs(Date.now());
         setError(res.error);
         if (hasPin) {
           setMasterPassword('');
@@ -308,7 +316,12 @@ function ClearDataForm({
   };
 
   return (
-    <DialogShell title="Clear All App Data?" onCancel={onCancel}>
+    <DialogShell
+      title="Clear All App Data?"
+      onCancel={() => {
+        if (!submitting) onCancel();
+      }}
+    >
       {!isLocked && (
         <div
           className="card"

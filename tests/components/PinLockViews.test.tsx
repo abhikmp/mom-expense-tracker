@@ -562,12 +562,59 @@ describe('PIN Lock view gating', () => {
     expect(confirmBtn).toBeDisabled();
     expect(masterInput).toBeDisabled();
 
-    // Verify locked user can cancel and re-open after fresh seed or check persisted throttle
+    // Verify locked user can cancel, Forgot PIN? shares the Master Password cooldown, and a fresh locked session can complete Clear All Data
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Unlock with PIN' }));
+    const unlockModal = screen.getByRole('dialog', { name: 'Unlock Financial Details' });
+    await user.click(within(unlockModal).getByRole('button', { name: 'Forgot PIN?' }));
+    const forgotModal = screen.getByRole('dialog', { name: 'Verify Master Password' });
+    expect(within(forgotModal).getByRole('alert')).toHaveTextContent(
+      /Too many incorrect attempts\. Try again in 30s\./i
+    );
+    await user.click(within(forgotModal).getByRole('button', { name: 'Back' }));
 
     const verifyDb = await openAppDb(dbName);
     await expect(loadSecurityRecord(verifyDb)).resolves.not.toBeNull();
     verifyDb.close();
+  });
+
+  it('completes Clear All Data while locked using valid Master Password and "Delete"', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    await seedAppData(dbName, { withPin: true });
+
+    render(
+      <AppProvider dbName={dbName}>
+        <AppShell />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Loading your accounts/i)).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /Manage/i }));
+    const dangerSec = screen.getByRole('region', { name: 'Clear All Data' });
+    await user.click(within(dangerSec).getByRole('button', { name: 'Clear All Data' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    expect(within(dialog).queryByText(/Accounts ·/)).not.toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText('Master Password'), 'momsecret123');
+    await user.type(within(dialog).getByLabelText('Type "Delete" to confirm'), 'Delete');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear All Data' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('No bank accounts added yet')).toBeInTheDocument();
+    });
+
+    const verifyDb = await openAppDb(dbName);
+    const reloaded = await loadAppState(verifyDb);
+    await expect(loadSecurityRecord(verifyDb)).resolves.toBeNull();
+    verifyDb.close();
+    expect(reloaded.accounts).toEqual([]);
+    expect(reloaded.transactions).toEqual([]);
   });
 });

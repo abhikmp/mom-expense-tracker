@@ -1,9 +1,13 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppProvider, useApp } from '../../src/state/AppContext';
 import { AppShell } from '../../src/App';
+import {
+  ClearDataConfirmDialog,
+  DeleteAccountConfirmDialog,
+} from '../../src/components/ConfirmDialogs';
 import { ManageView } from '../../src/views/ManageView';
 import type { BackupPayload, Transaction } from '../../src/domain/types';
 import {
@@ -844,5 +848,118 @@ describe('ManageView & AppShell', () => {
     const verifyDb = await openAppDb(dbName);
     await expect(loadSecurityRecord(verifyDb)).resolves.toBeNull();
     verifyDb.close();
+  });
+
+  it('ClearDataConfirmDialog keeps 30s cooldown countdown accurate after idle time and clears cooldown error on expiry', async () => {
+    const user = userEvent.setup();
+    let fakeNow = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    function CooldownHarness() {
+      const [cooldownUntil, setCooldownUntil] = useState(0);
+      return (
+        <ClearDataConfirmDialog
+          open
+          hasPin
+          isLocked={false}
+          accountCount={1}
+          transactionCount={2}
+          masterCooldownUntil={cooldownUntil}
+          onCancel={vi.fn()}
+          onConfirm={async () => {
+            setCooldownUntil(fakeNow + 30_000);
+            return {
+              ok: false,
+              error: 'Too many wrong attempts. Please wait 30 seconds and try again.',
+            };
+          }}
+        />
+      );
+    }
+
+    render(<CooldownHarness />);
+
+    // Simulate user waiting 3.5 seconds before submitting
+    fakeNow = 1_003_500;
+    const dialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    await user.type(within(dialog).getByLabelText('Master Password'), 'wrong');
+    await user.type(within(dialog).getByLabelText('Type "Delete" to confirm'), 'Delete');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear All Data' }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Too many wrong attempts. Wait 30 seconds and try again.'
+      );
+    });
+
+    // Advance past cooldown expiry and let the 500ms interval tick clear the stale error
+    fakeNow = 1_034_000;
+    await waitFor(() => {
+      expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    });
+    expect(within(dialog).getByLabelText('Master Password')).toBeEnabled();
+    await user.type(within(dialog).getByLabelText('Master Password'), 'momsecret123');
+    expect(within(dialog).getByRole('button', { name: 'Clear All Data' })).toBeEnabled();
+  });
+
+  it('DeleteAccountConfirmDialog and ClearDataConfirmDialog ignore Escape and backdrop clicks while submitting', async () => {
+    const user = userEvent.setup();
+    const onCancelDelete = vi.fn();
+
+    const { rerender } = render(
+      <DeleteAccountConfirmDialog
+        account={{
+          id: 'acc-arch',
+          name: 'Axis Old',
+          startingBalancePaise: 0,
+          createdAt: '2026-10-01T00:00:00.000Z',
+          archived: true,
+        }}
+        balancePaise={0}
+        submitting
+        onConfirm={vi.fn()}
+        onCancel={onCancelDelete}
+      />
+    );
+
+    const delBackdrop = screen.getByRole('dialog', { name: 'Delete Archived Account?' });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(delBackdrop);
+    expect(onCancelDelete).not.toHaveBeenCalled();
+
+    let resolveClear!: (value: { ok: true } | { ok: false; error: string }) => void;
+    const onCancelClear = vi.fn();
+    rerender(
+      <ClearDataConfirmDialog
+        open
+        hasPin={false}
+        isLocked={false}
+        accountCount={1}
+        transactionCount={0}
+        masterCooldownUntil={0}
+        onCancel={onCancelClear}
+        onConfirm={() =>
+          new Promise((resolve) => {
+            resolveClear = resolve;
+          })
+        }
+      />
+    );
+
+    const clearDialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    await user.type(within(clearDialog).getByLabelText('Type "Delete" to confirm'), 'Delete');
+    await user.click(within(clearDialog).getByRole('button', { name: 'Clear All Data' }));
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.click(clearDialog);
+    expect(onCancelClear).not.toHaveBeenCalled();
+
+    resolveClear({ ok: false, error: 'Storage failed' });
+    await waitFor(() => {
+      expect(within(clearDialog).getByRole('alert')).toHaveTextContent('Storage failed');
+    });
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onCancelClear).toHaveBeenCalledTimes(1);
   });
 });
