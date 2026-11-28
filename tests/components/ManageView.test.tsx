@@ -9,9 +9,14 @@ import type { BackupPayload, Transaction } from '../../src/domain/types';
 import {
   createTransactionAtomic,
   loadAppState,
+  loadSecurityRecord,
   openAppDb,
   saveAccount,
+  saveCategory,
+  saveSecurityRecord,
+  saveSettings,
 } from '../../src/storage/db';
+import { hashSecret } from '../../src/security/crypto';
 import * as csvModule from '../../src/export/csv';
 import * as backupModule from '../../src/export/backup';
 import * as dbModule from '../../src/storage/db';
@@ -593,5 +598,251 @@ describe('ManageView & AppShell', () => {
     });
 
     expect(screen.getByText('Version 1.0.0')).toBeInTheDocument();
+  });
+
+  it('shows Delete button only on archived accounts, warns when balance is non-zero, and soft-deletes while keeping transactions intact', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-active',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    await saveAccount(db, {
+      id: 'acc-arch-bal',
+      name: 'Axis Old',
+      startingBalancePaise: 250_000, // ₹2,500
+      createdAt: '2026-10-01T08:00:00.000Z',
+      archived: true,
+    });
+    await createTransactionAtomic(
+      db,
+      makeTx({ id: 'tx-axis-1', accountId: 'acc-arch-bal', amountPaise: 50_000, note: 'Old Axis bill' })
+    );
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <ManageHarness />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
+    });
+
+    const accountsSec = screen.getByRole('region', { name: 'Bank Accounts' });
+    // Active account has Archive, not Delete
+    expect(within(accountsSec).getAllByRole('button', { name: 'Delete' })).toHaveLength(1);
+
+    await user.click(within(accountsSec).getByRole('button', { name: 'Delete' }));
+    const dialog = screen.getByRole('dialog', { name: 'Delete Archived Account?' });
+    expect(within(dialog).getByText(/₹2,000/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Deleted Acct/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete Account' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(within(accountsSec).queryByText('Axis Old')).not.toBeInTheDocument();
+    expect(screen.getByText('1 transactions · 1 accounts')).toBeInTheDocument();
+
+    const verifyDb = await openAppDb(dbName);
+    const persisted = await loadAppState(verifyDb);
+    verifyDb.close();
+    expect(persisted.accounts.find((a) => a.id === 'acc-arch-bal')?.deleted).toBe(true);
+    expect(persisted.transactions).toHaveLength(1);
+    expect(persisted.transactions[0].accountId).toBe('acc-arch-bal');
+  });
+
+  it('allows creating a new account with the same name as a deleted account without collision', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-del-1',
+      name: 'Canara Pension',
+      startingBalancePaise: 0,
+      createdAt: '2026-10-01T08:00:00.000Z',
+      archived: true,
+      deleted: true,
+      deletedAt: '2026-11-20T08:00:00.000Z',
+    });
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <ManageHarness />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
+    });
+
+    const accountsSec = screen.getByRole('region', { name: 'Bank Accounts' });
+    expect(within(accountsSec).queryByText('Canara Pension')).not.toBeInTheDocument();
+
+    await user.type(within(accountsSec).getByLabelText('Account Name'), 'Canara Pension');
+    await user.type(within(accountsSec).getByLabelText('Current Balance (₹)'), '1500');
+    await user.click(within(accountsSec).getByRole('button', { name: '+ Add Bank Account' }));
+
+    await waitFor(() => {
+      expect(within(accountsSec).getByText('Canara Pension')).toBeInTheDocument();
+    });
+
+    const verifyDb = await openAppDb(dbName);
+    const persisted = await loadAppState(verifyDb);
+    verifyDb.close();
+    expect(persisted.accounts).toHaveLength(2);
+    expect(persisted.accounts.filter((a) => !a.deleted)).toHaveLength(1);
+  });
+
+  it('renders Clear All Data Danger Zone card at the bottom and resets all data after typing "Delete" when PIN is off', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-1',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    await createTransactionAtomic(db, makeTx({ id: 'tx-1', accountId: 'acc-1' }));
+    await saveCategory(db, {
+      id: 'cat-gifts',
+      name: 'Gifts',
+      hidden: false,
+      sortOrder: 7,
+      isDefault: false,
+    });
+    await saveSettings(db, { theme: 'dark' });
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <AppShell />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Manage' })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Manage' }));
+    const dangerSec = screen.getByRole('region', { name: 'Clear All Data' });
+    expect(within(dangerSec).getByText('Danger Zone')).toBeInTheDocument();
+
+    await user.click(within(dangerSec).getByRole('button', { name: 'Clear All Data' }));
+    const dialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    expect(within(dialog).getByText('1 Accounts · 1 Entries')).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('Master Password')).not.toBeInTheDocument();
+
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Clear All Data' });
+    expect(confirmBtn).toBeDisabled();
+
+    const deleteInput = within(dialog).getByLabelText('Type "Delete" to confirm');
+    await user.type(deleteInput, 'del');
+    expect(confirmBtn).toBeDisabled();
+
+    await user.clear(deleteInput);
+    await user.type(deleteInput, '  delete  ');
+    expect(confirmBtn).toBeEnabled();
+
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('No bank accounts added yet')).toBeInTheDocument();
+    });
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+    expect(screen.getByText('All app data cleared. Starting fresh.')).toBeInTheDocument();
+
+    const verifyDb = await openAppDb(dbName);
+    const reset = await loadAppState(verifyDb);
+    verifyDb.close();
+    expect(reset.accounts).toEqual([]);
+    expect(reset.transactions).toEqual([]);
+    expect(reset.categories).toHaveLength(6);
+  });
+
+  it('requires Master Password and "Delete" when PIN Lock is enabled and clears PIN lock too', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-1',
+      name: 'SBI Savings',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-11-01T08:00:00.000Z',
+      archived: false,
+    });
+    const [pinHash, masterPasswordHash] = await Promise.all([
+      hashSecret('1234'),
+      hashSecret('momsecret123'),
+    ]);
+    await saveSecurityRecord(db, {
+      key: 'lock',
+      pinHash,
+      masterPasswordHash,
+      updatedAt: '2026-11-28T08:00:00.000Z',
+    });
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <AppShell />
+      </AppProvider>
+    );
+
+    // Unlock first, then navigate to Manage
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Unlock with PIN' })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'Unlock with PIN' }));
+    const unlockDialog = screen.getByRole('dialog', { name: 'Unlock Financial Details' });
+    await user.type(within(unlockDialog).getByLabelText('PIN'), '1234');
+    await user.click(within(unlockDialog).getByRole('button', { name: 'Unlock' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Manage' }));
+    const dangerSec = screen.getByRole('region', { name: 'Clear All Data' });
+    await user.click(within(dangerSec).getByRole('button', { name: 'Clear All Data' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    const masterInput = within(dialog).getByLabelText('Master Password');
+    const deleteInput = within(dialog).getByLabelText('Type "Delete" to confirm');
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Clear All Data' });
+
+    await user.type(deleteInput, 'DELETE');
+    expect(confirmBtn).toBeDisabled();
+
+    await user.type(masterInput, 'wrongpass');
+    expect(confirmBtn).toBeEnabled();
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Incorrect Master Password. Please try again.')).toBeInTheDocument();
+    });
+    // Keeps "Delete" input intact and clears only Master Password
+    expect(deleteInput).toHaveValue('DELETE');
+    expect(masterInput).toHaveValue('');
+
+    await user.type(masterInput, 'momsecret123');
+    await user.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('No bank accounts added yet')).toBeInTheDocument();
+    });
+
+    const verifyDb = await openAppDb(dbName);
+    await expect(loadSecurityRecord(verifyDb)).resolves.toBeNull();
+    verifyDb.close();
   });
 });

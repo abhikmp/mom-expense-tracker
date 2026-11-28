@@ -1,7 +1,12 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Lock, Moon, ShareNetwork, Shield, Sun } from '@phosphor-icons/react';
+import { Lock, Moon, ShareNetwork, Shield, Sun, Trash, Warning } from '@phosphor-icons/react';
 import { Banners } from '../components/Banners';
-import { ArchiveConfirmDialog, RestoreConfirmDialog } from '../components/ConfirmDialogs';
+import {
+  ArchiveConfirmDialog,
+  ClearDataConfirmDialog,
+  DeleteAccountConfirmDialog,
+  RestoreConfirmDialog,
+} from '../components/ConfirmDialogs';
 import { LockedCard } from '../components/LockedCard';
 import { TopBar } from '../components/TopBar';
 import { computeAccountBalancePaise, getSortedTransactions } from '../domain/calculations';
@@ -26,6 +31,7 @@ export function ManageView() {
     manageJumpTarget,
     hasPin,
     isLocked,
+    masterCooldownUntil,
     clearManageJumpTarget,
     navigate,
     openPinModal,
@@ -34,12 +40,14 @@ export function ManageView() {
     renameAccount,
     adjustAccountBalance,
     setAccountArchived,
+    deleteAccount,
     addCategory,
     renameCategory,
     setCategoryHidden,
     exportCsv,
     downloadBackup,
     restoreBackup,
+    clearAllData,
     showToast,
   } = useApp();
 
@@ -56,6 +64,8 @@ export function ManageView() {
   const [adjustAccError, setAdjustAccError] = useState('');
 
   const [archiveConfirmAccountId, setArchiveConfirmAccountId] = useState<string | null>(null);
+  const [deleteConfirmAccountId, setDeleteConfirmAccountId] = useState<string | null>(null);
+  const [clearDataOpen, setClearDataOpen] = useState(false);
 
   const [newCatName, setNewCatName] = useState('');
   const [newCatError, setNewCatError] = useState('');
@@ -78,18 +88,27 @@ export function ManageView() {
   useEffect(() => {
     if (isLocked) {
       setArchiveConfirmAccountId(null);
+      setDeleteConfirmAccountId(null);
       setRestoreConfirmPayload(null);
       setRestoreError('');
     }
   }, [isLocked]);
 
   const isDark = settings.theme === 'dark';
+  const visibleAccounts = accounts.filter((a) => !a.deleted);
 
   const archiveTarget = archiveConfirmAccountId
-    ? accounts.find((a) => a.id === archiveConfirmAccountId) ?? null
+    ? visibleAccounts.find((a) => a.id === archiveConfirmAccountId) ?? null
     : null;
   const archiveTargetBalance = archiveTarget
     ? computeAccountBalancePaise(archiveTarget, transactions)
+    : 0;
+
+  const deleteTarget = deleteConfirmAccountId
+    ? visibleAccounts.find((a) => a.id === deleteConfirmAccountId) ?? null
+    : null;
+  const deleteTargetBalance = deleteTarget
+    ? computeAccountBalancePaise(deleteTarget, transactions)
     : 0;
 
   const handleAddAccount = async (event: FormEvent<HTMLFormElement>) => {
@@ -378,7 +397,7 @@ export function ManageView() {
           </form>
 
           <div>
-            {accounts.map((acc) => {
+            {visibleAccounts.map((acc) => {
               const bal = computeAccountBalancePaise(acc, transactions);
               const isRenaming = editingAccountId === acc.id;
               const isAdjusting = adjustAccountId === acc.id;
@@ -436,6 +455,15 @@ export function ManageView() {
                     >
                       {acc.archived ? 'Unarchive' : 'Archive'}
                     </button>
+                    {acc.archived && (
+                      <button
+                        type="button"
+                        className="btn btn-danger-outline btn-sm"
+                        onClick={() => setDeleteConfirmAccountId(acc.id)}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
 
                   {isRenaming && (
@@ -656,7 +684,7 @@ export function ManageView() {
           <div>
             <h2 className="section-title">Spreadsheet Export (.csv)</h2>
             <p className="sub-caption num">
-              {transactions.length} transactions · {accounts.length} accounts
+              {transactions.length} transactions · {visibleAccounts.length} accounts
             </p>
           </div>
           <button
@@ -707,6 +735,32 @@ export function ManageView() {
           </>
         )}
 
+        <section id="sec-clear-data" className="card card-danger form-stack" aria-label="Clear All Data">
+          <div className="danger-header">
+            <span className="danger-badge" aria-hidden="true">
+              <Warning size={18} aria-hidden="true" />
+            </span>
+            <div className="danger-copy">
+              <div className="danger-title-row">
+                <h2 className="section-title section-title-danger">Clear All Data</h2>
+                <span className="pill pill-sm pill-danger">Danger Zone</span>
+              </div>
+              <p className="sub-caption" style={{ marginTop: '4px' }}>
+                Permanently erase all accounts, transactions, categories, settings, and PIN lock
+                from this device.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-danger-fill btn-block"
+            onClick={() => setClearDataOpen(true)}
+          >
+            <Trash size={18} aria-hidden="true" />
+            <span>Clear All Data</span>
+          </button>
+        </section>
+
         <p className="app-version num">Version {__APP_VERSION__}</p>
       </div>
 
@@ -724,6 +778,28 @@ export function ManageView() {
               setArchiveConfirmAccountId(null);
             } catch {
               // AppContext surfaced an error toast; keep the archive dialog open.
+            } finally {
+              setSubmitting(false);
+            }
+          })();
+        }}
+      />
+
+      <DeleteAccountConfirmDialog
+        account={isLocked ? null : deleteTarget}
+        balancePaise={deleteTargetBalance}
+        submitting={submitting}
+        onCancel={() => setDeleteConfirmAccountId(null)}
+        onConfirm={() => {
+          if (!deleteTarget || submitting) return;
+          const id = deleteTarget.id;
+          void (async () => {
+            setSubmitting(true);
+            try {
+              await deleteAccount(id);
+              setDeleteConfirmAccountId(null);
+            } catch {
+              // AppContext surfaced an error toast; keep the delete dialog open.
             } finally {
               setSubmitting(false);
             }
@@ -749,6 +825,17 @@ export function ManageView() {
             }
           })();
         }}
+      />
+
+      <ClearDataConfirmDialog
+        open={clearDataOpen}
+        hasPin={hasPin}
+        isLocked={isLocked}
+        accountCount={visibleAccounts.length}
+        transactionCount={transactions.length}
+        masterCooldownUntil={masterCooldownUntil}
+        onCancel={() => setClearDataOpen(false)}
+        onConfirm={clearAllData}
       />
     </>
   );

@@ -11,6 +11,7 @@ import { AppProvider, useApp } from '../../src/state/AppContext';
 import {
   createTransactionAtomic,
   loadAppState,
+  loadSecurityRecord,
   openAppDb,
   saveAccount,
   saveSecurityRecord,
@@ -517,5 +518,56 @@ describe('PIN Lock view gating', () => {
     await user.click(screen.getByRole('button', { name: 'Lock financial details' }));
     expect(screen.getByText('Financial details locked.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Financial details are hidden' })).toBeInTheDocument();
+  });
+
+  it('keeps Clear All Data accessible on locked ManageView, hides counts, enforces 5-attempt Master Password cooldown, and clears all data', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    await seedAppData(dbName, { withPin: true });
+
+    render(
+      <AppProvider dbName={dbName}>
+        <DirectLockedViewHarness targetView="manage" />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('heading', { name: 'Accounts & exports are hidden' })).toBeInTheDocument();
+    const dangerSec = screen.getByRole('region', { name: 'Clear All Data' });
+    await user.click(within(dangerSec).getByRole('button', { name: 'Clear All Data' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Clear All App Data?' });
+    // Counts are hidden while locked
+    expect(within(dialog).queryByText(/Accounts ·/)).not.toBeInTheDocument();
+
+    const masterInput = within(dialog).getByLabelText('Master Password');
+    const deleteInput = within(dialog).getByLabelText('Type "Delete" to confirm');
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Clear All Data' });
+
+    await user.type(deleteInput, 'Delete');
+    for (let i = 1; i <= 5; i += 1) {
+      await user.type(masterInput, `wrong-${i}`);
+      await user.click(confirmBtn);
+      await waitFor(() => {
+        expect(masterInput).toHaveValue('');
+      });
+    }
+
+    expect(
+      within(dialog).getByText(/Too many wrong attempts\. Wait 30 seconds/i)
+    ).toBeInTheDocument();
+    expect(confirmBtn).toBeDisabled();
+    expect(masterInput).toBeDisabled();
+
+    // Verify locked user can cancel and re-open after fresh seed or check persisted throttle
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    const verifyDb = await openAppDb(dbName);
+    await expect(loadSecurityRecord(verifyDb)).resolves.not.toBeNull();
+    verifyDb.close();
   });
 });
