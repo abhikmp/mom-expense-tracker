@@ -33,6 +33,7 @@ import {
   verifySecret,
 } from '../security/crypto';
 import {
+  clearAllDataAtomic,
   clearSecurityThrottle,
   createSecurityRecordIfAbsent,
   createTransactionAtomic,
@@ -50,8 +51,12 @@ import {
   saveCategory,
   saveSecurityRecord,
   saveSettings,
+  softDeleteAccountAtomic,
+  StaleDataError,
   updateTransactionAtomic,
+  type AppDbState,
   type MomExpenseDbSchema,
+  loadDataEpoch,
 } from '../storage/db';
 
 export type NewTransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
@@ -88,6 +93,7 @@ export interface AppContextValue {
   hasPin: boolean;
   isUnlocked: boolean;
   isLocked: boolean;
+  dataEpoch: string;
   pinModalMode: PinModalMode | null;
   failedPinAttempts: number;
   pinCooldownUntil: number;
@@ -136,6 +142,7 @@ export interface AppContextValue {
   renameAccount: (id: string, name: string) => Promise<void>;
   adjustAccountBalance: (id: string, desiredBalancePaise: number) => Promise<void>;
   setAccountArchived: (id: string, archived: boolean) => Promise<void>;
+  deleteAccount: (id: string) => Promise<void>;
   addCategory: (name: string) => Promise<void>;
   renameCategory: (id: string, name: string) => Promise<void>;
   setCategoryHidden: (id: string, hidden: boolean) => Promise<void>;
@@ -147,6 +154,7 @@ export interface AppContextValue {
   ) => Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }>;
   downloadBackup: () => Promise<void>;
   restoreBackup: (payload: BackupPayload) => Promise<void>;
+  clearAllData: (masterPassword?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 const INITIAL_FILTERS: FilterState = {
@@ -207,12 +215,14 @@ export function AppProvider({
   const [failedMasterAttempts, setFailedMasterAttempts] = useState(0);
   const [masterCooldownUntil, setMasterCooldownUntil] = useState(0);
   const [lastDeletedTx, setLastDeletedTx] = useState<Transaction | null>(null);
+  const [dataEpoch, setDataEpoch] = useState<string>('initial');
 
   const hasPin = securityRecord !== null;
   const isLocked = hasPin && !isUnlocked;
 
   const dbRef = useRef<IDBPDatabase<MomExpenseDbSchema> | null>(null);
   const dbReadyRef = useRef<Promise<IDBPDatabase<MomExpenseDbSchema>> | null>(null);
+  const dataEpochRef = useRef<string>('initial');
   const themeToggledDuringInitRef = useRef(false);
   const backgroundedAtRef = useRef<number | null>(null);
   const lastHiddenAtRef = useRef<number | null>(null);
@@ -269,6 +279,8 @@ export function AppProvider({
         loadSecurityThrottle(db),
       ]);
       if (!cancelled) {
+        dataEpochRef.current = loaded.dataEpoch;
+        setDataEpoch(loaded.dataEpoch);
         setAccounts(loaded.accounts);
         setCategories(loaded.categories);
         setTransactions(loaded.transactions);
@@ -456,6 +468,41 @@ export function AppProvider({
     [dismissToast, showToast, updateUnlocked, view]
   );
 
+  const applyCrossTabDataSync = useCallback((loaded: AppDbState) => {
+    pendingUndoEpochRef.current += 1;
+    setLastDeletedTx(null);
+    setStatusToast(null);
+    setStatusToastTone('success');
+    setStatusToastDurationMs(null);
+    themeToggledDuringInitRef.current = false;
+    dataEpochRef.current = loaded.dataEpoch;
+    setDataEpoch(loaded.dataEpoch);
+    setAccounts(loaded.accounts);
+    setCategories(loaded.categories);
+    setTransactions(loaded.transactions);
+    setSettings(loaded.settings);
+    setBackupDismissed(false);
+    setSelectedBankId(null);
+    setPreselectedAccountId(null);
+    setSaveBanner(null);
+    setFiltersState(INITIAL_FILTERS);
+    setSelectedMonthState(getCurrentMonthYM());
+    setManageJumpTarget(null);
+    setView('home');
+  }, []);
+
+  const applyDataRefresh = useCallback((loaded: AppDbState) => {
+    pendingUndoEpochRef.current += 1;
+    setLastDeletedTx(null);
+    themeToggledDuringInitRef.current = false;
+    dataEpochRef.current = loaded.dataEpoch;
+    setDataEpoch(loaded.dataEpoch);
+    setAccounts(loaded.accounts);
+    setCategories(loaded.categories);
+    setTransactions(loaded.transactions);
+    setSettings(loaded.settings);
+  }, []);
+
   const postSecurityChanged = useCallback(() => {
     try {
       broadcastChannelRef.current?.postMessage({ type: 'security-changed' });
@@ -464,47 +511,86 @@ export function AppProvider({
     }
   }, []);
 
-  const syncSecurityFromDb = useCallback(async (): Promise<SecurityRecord | null> => {
-    const db = await getDb();
-    const [latest, latestThrottle] = await Promise.all([
-      loadSecurityRecord(db),
-      loadSecurityThrottle(db),
-    ]);
-    const current = securityRecordRef.current;
+  const postDataChanged = useCallback(() => {
+    try {
+      broadcastChannelRef.current?.postMessage({ type: 'data-reset' });
+    } catch {
+      // Ignore BroadcastChannel errors (e.g., closed channel during teardown)
+    }
+  }, []);
 
-    if (!latest) {
-      if (current !== null) {
-        securityRecordRef.current = null;
-        setSecurityRecord(null);
+  const syncSecurityFromDb = useCallback(
+    async (forceDataReload: boolean = false): Promise<SecurityRecord | null> => {
+      const db = await getDb();
+      const [latest, latestThrottle, latestEpoch] = await Promise.all([
+        loadSecurityRecord(db),
+        loadSecurityThrottle(db),
+        loadDataEpoch(db),
+      ]);
+      const current = securityRecordRef.current;
+      const epochChanged = latestEpoch !== dataEpochRef.current;
+
+      if (epochChanged || forceDataReload) {
+        const loaded = await loadAppState(db);
+        if (epochChanged) {
+          applyCrossTabDataSync(loaded);
+        } else {
+          applyDataRefresh(loaded);
+        }
+        if (!latest) {
+          securityRecordRef.current = null;
+          setSecurityRecord(null);
+          updateUnlocked(false);
+          backgroundedAtRef.current = null;
+          setPinModalMode(null);
+        } else {
+          securityRecordRef.current = latest;
+          setSecurityRecord(latest);
+          if (!current || current.updatedAt !== latest.updatedAt) {
+            updateUnlocked(false);
+            backgroundedAtRef.current = null;
+            setPinModalMode(null);
+          }
+        }
+        applyThrottleState(latestThrottle);
+        return latest;
+      }
+
+      if (!latest) {
+        if (current !== null) {
+          securityRecordRef.current = null;
+          setSecurityRecord(null);
+          updateUnlocked(false);
+          backgroundedAtRef.current = null;
+          setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+        }
+        applyThrottleState(latestThrottle);
+        return null;
+      }
+
+      if (!current || current.updatedAt !== latest.updatedAt) {
+        pendingUndoEpochRef.current += 1;
+        securityRecordRef.current = latest;
+        setSecurityRecord(latest);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
-        setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+        setLastDeletedTx(null);
+        setPinModalMode((prev) =>
+          prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
+            ? null
+            : prev
+        );
+        if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
+          setView('home');
+          setSelectedBankId(null);
+        }
       }
+
       applyThrottleState(latestThrottle);
-      return null;
-    }
-
-    if (!current || current.updatedAt !== latest.updatedAt) {
-      pendingUndoEpochRef.current += 1;
-      securityRecordRef.current = latest;
-      setSecurityRecord(latest);
-      updateUnlocked(false);
-      backgroundedAtRef.current = null;
-      setLastDeletedTx(null);
-      setPinModalMode((prev) =>
-        prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
-          ? null
-          : prev
-      );
-      if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
-        setView('home');
-        setSelectedBankId(null);
-      }
-    }
-
-    applyThrottleState(latestThrottle);
-    return latest;
-  }, [applyThrottleState, getDb, updateUnlocked]);
+      return latest;
+    },
+    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, updateUnlocked]
+  );
 
   useEffect(() => {
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
@@ -609,11 +695,18 @@ export function AppProvider({
         return await action();
       } catch (error) {
         onError?.();
+        if (error instanceof StaleDataError) {
+          pendingUndoEpochRef.current += 1;
+          setLastDeletedTx(null);
+          await syncSecurityFromDb(true).catch(() => {});
+          showToast('App data was reset or updated in another tab. Refreshing.', 'error');
+          throw error;
+        }
         showToast(errorMessage, 'error');
         throw error;
       }
     },
-    [showToast]
+    [showToast, syncSecurityFromDb]
   );
 
   const toggleTheme = useCallback(async () => {
@@ -625,7 +718,7 @@ export function AppProvider({
       'Could not save theme preference. Please try again.',
       async () => {
         const db = await getDb();
-        const updated = await saveSettings(db, { theme: nextTheme });
+        const updated = await saveSettings(db, { theme: nextTheme }, dataEpochRef.current);
         setSettings((prev) => ({ ...prev, theme: updated.theme }));
       },
       () => {
@@ -661,7 +754,7 @@ export function AppProvider({
             updatedAt: now,
           };
           const db = await getDb();
-          const nextSettings = await createTransactionAtomic(db, record);
+          const nextSettings = await createTransactionAtomic(db, record, dataEpochRef.current);
           setTransactions((prev) => [record, ...prev]);
           setSettings(nextSettings);
 
@@ -694,7 +787,7 @@ export function AppProvider({
           updatedAt: new Date().toISOString(),
         };
         const db = await getDb();
-        const nextSettings = await updateTransactionAtomic(db, updated);
+        const nextSettings = await updateTransactionAtomic(db, updated, dataEpochRef.current);
         setTransactions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setSettings(nextSettings);
         showToast('Updated entry and recalculated bank balances.');
@@ -707,7 +800,7 @@ export function AppProvider({
       runWithErrorToast('Could not delete this entry. Please try again.', async () => {
         const targetTx = transactions.find((item) => item.id === txId) ?? null;
         const db = await getDb();
-        const nextSettings = await deleteTransactionAtomic(db, txId);
+        const nextSettings = await deleteTransactionAtomic(db, txId, dataEpochRef.current);
         setTransactions((prev) => prev.filter((item) => item.id !== txId));
         setSettings(nextSettings);
         if (checkIsLocked()) {
@@ -732,7 +825,11 @@ export function AppProvider({
     undoInFlightRef.current = true;
     try {
       const db = await getDb();
-      const nextSettings = await restoreDeletedTransactionAtomic(db, txToRestore);
+      const nextSettings = await restoreDeletedTransactionAtomic(
+        db,
+        txToRestore,
+        dataEpochRef.current
+      );
       setTransactions((prev) =>
         prev.some((item) => item.id === txToRestore.id) ? prev : [txToRestore, ...prev]
       );
@@ -744,7 +841,14 @@ export function AppProvider({
       } else {
         setLastDeletedTx(null);
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof StaleDataError) {
+        pendingUndoEpochRef.current += 1;
+        setLastDeletedTx(null);
+        await syncSecurityFromDb(true).catch(() => {});
+        showToast('App data was reset or updated in another tab. Refreshing.', 'error');
+        return;
+      }
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
         setLastDeletedTx(txToRestore);
         showToast('Could not restore this entry. Please try again.', 'error', {
@@ -754,7 +858,7 @@ export function AppProvider({
     } finally {
       undoInFlightRef.current = false;
     }
-  }, [checkIsLocked, getDb, lastDeletedTx, showToast]);
+  }, [checkIsLocked, getDb, lastDeletedTx, showToast, syncSecurityFromDb]);
 
   const verifyCurrentPin = useCallback(
     async (
@@ -846,17 +950,20 @@ export function AppProvider({
     [getDb, postSecurityChanged, resetThrottleState, updateUnlocked, verifyCurrentPin]
   );
 
-  const verifyMasterAndProceed = useCallback(
-    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+  const verifyCurrentMaster = useCallback(
+    async (
+      masterPassword: string,
+      allowMissingRecord: boolean
+    ): Promise<
+      | { ok: true; record: SecurityRecord | null; hasThrottle: boolean }
+      | { ok: false; error: string }
+    > => {
       if (masterCooldownUntil > Date.now()) {
         const remainingSec = Math.ceil((masterCooldownUntil - Date.now()) / 1000);
         return {
           ok: false,
           error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
         };
-      }
-      if (!masterPassword) {
-        return { ok: false, error: 'Please enter your Master Password.' };
       }
       try {
         const db = await getDb();
@@ -870,7 +977,9 @@ export function AppProvider({
         }
         applyThrottleState(latestThrottle);
         if (!latestRecord) {
-          return { ok: false, error: 'PIN lock is not set up.' };
+          return allowMissingRecord
+            ? { ok: true, record: null, hasThrottle: false }
+            : { ok: false, error: 'PIN lock is not set up.' };
         }
         if (latestThrottle.masterCooldownUntil > Date.now()) {
           const remainingSec = Math.ceil((latestThrottle.masterCooldownUntil - Date.now()) / 1000);
@@ -878,6 +987,9 @@ export function AppProvider({
             ok: false,
             error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
           };
+        }
+        if (!masterPassword) {
+          return { ok: false, error: 'Please enter your Master Password.' };
         }
         const matched = await verifySecret(masterPassword, latestRecord.masterPasswordHash);
         if (!matched) {
@@ -897,31 +1009,46 @@ export function AppProvider({
           latestThrottle.pinCooldownUntil > 0 ||
           latestThrottle.failedMasterAttempts > 0 ||
           latestThrottle.masterCooldownUntil > 0;
-        if (hasThrottle) {
-          try {
-            await clearSecurityThrottle(db, 'all');
-            postSecurityChanged();
-          } catch {
-            // Best-effort throttle clear after verified recovery
-          }
-        }
-        resetThrottleState();
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        setPinModalMode('reset-pin');
-        return { ok: true };
+        return { ok: true, record: latestRecord, hasThrottle };
       } catch {
         return { ok: false, error: 'Could not verify credentials. Please try again.' };
       }
     },
+    [applyThrottleState, getDb, masterCooldownUntil, postSecurityChanged]
+  );
+
+  const verifyMasterAndProceed = useCallback(
+    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (!masterPassword && masterCooldownUntil <= Date.now()) {
+        return { ok: false, error: 'Please enter your Master Password.' };
+      }
+      const auth = await verifyCurrentMaster(masterPassword, false);
+      if (!auth.ok) {
+        return { ok: false, error: auth.error };
+      }
+      if (auth.hasThrottle) {
+        try {
+          const db = await getDb();
+          await clearSecurityThrottle(db, 'all');
+          postSecurityChanged();
+        } catch {
+          // Best-effort throttle clear after verified recovery
+        }
+      }
+      resetThrottleState();
+      backgroundedAtRef.current =
+        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+      updateUnlocked(true);
+      setPinModalMode('reset-pin');
+      return { ok: true };
+    },
     [
-      applyThrottleState,
       getDb,
       masterCooldownUntil,
       postSecurityChanged,
       resetThrottleState,
       updateUnlocked,
+      verifyCurrentMaster,
     ]
   );
 
@@ -1095,7 +1222,7 @@ export function AppProvider({
           archived: false,
         };
         const db = await getDb();
-        await saveAccount(db, account, true);
+        await saveAccount(db, account, true, dataEpochRef.current);
         setAccounts((prev) => [...prev, account]);
         setSettings((prev) => ({ ...prev, lastUsedAccountId: account.id }));
         showToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
@@ -1112,7 +1239,7 @@ export function AppProvider({
         if (!target) return;
         const updated: BankAccount = { ...target, name: trimmed };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
       }),
     [accounts, getDb, runWithErrorToast]
@@ -1130,7 +1257,7 @@ export function AppProvider({
         );
         const updated: BankAccount = { ...target, startingBalancePaise };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
       }),
@@ -1141,14 +1268,37 @@ export function AppProvider({
     async (id: string, archived: boolean): Promise<void> =>
       runWithErrorToast('Could not update bank account status. Please try again.', async () => {
         const target = accounts.find((a) => a.id === id);
-        if (!target) return;
+        if (!target || target.deleted) return;
         const updated: BankAccount = { ...target, archived };
         const db = await getDb();
-        await saveAccount(db, updated, false);
+        await saveAccount(db, updated, false, dataEpochRef.current);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
     [accounts, getDb, runWithErrorToast, showToast]
+  );
+
+  const deleteAccount = useCallback(
+    async (id: string): Promise<void> =>
+      runWithErrorToast('Could not delete bank account. Please try again.', async () => {
+        const target = accounts.find((a) => a.id === id);
+        if (!target || !target.archived || target.deleted) return;
+        const db = await getDb();
+        const result = await softDeleteAccountAtomic(
+          db,
+          id,
+          new Date().toISOString(),
+          dataEpochRef.current
+        );
+        if (!result) return;
+        setAccounts((prev) => prev.map((a) => (a.id === id ? result.account : a)));
+        setSettings(result.settings);
+        if (selectedBankId === id) {
+          setSelectedBankId(null);
+        }
+        showToast(`Deleted ${target.name}. Historical transactions remain intact.`);
+      }),
+    [accounts, getDb, runWithErrorToast, selectedBankId, showToast]
   );
 
   const addCategory = useCallback(
@@ -1165,7 +1315,7 @@ export function AppProvider({
           isDefault: false,
         };
         const db = await getDb();
-        await saveCategory(db, category);
+        await saveCategory(db, category, dataEpochRef.current);
         setCategories((prev) => [...prev, category]);
       }),
     [categories, getDb, runWithErrorToast]
@@ -1180,7 +1330,7 @@ export function AppProvider({
         if (!target) return;
         const updated: Category = { ...target, name: trimmed };
         const db = await getDb();
-        await saveCategory(db, updated);
+        await saveCategory(db, updated, dataEpochRef.current);
         setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
       }),
     [categories, getDb, runWithErrorToast]
@@ -1193,7 +1343,7 @@ export function AppProvider({
         if (!target) return;
         const updated: Category = { ...target, hidden };
         const db = await getDb();
-        await saveCategory(db, updated);
+        await saveCategory(db, updated, dataEpochRef.current);
         setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
       }),
     [categories, getDb, runWithErrorToast]
@@ -1211,7 +1361,7 @@ export function AppProvider({
         }
         const nextList = [...settings[field], trimmed];
         const db = await getDb();
-        const nextSettings = await saveSettings(db, { [field]: nextList });
+        const nextSettings = await saveSettings(db, { [field]: nextList }, dataEpochRef.current);
         setSettings(nextSettings);
         return trimmed;
       }),
@@ -1236,7 +1386,11 @@ export function AppProvider({
 
         if (result.method !== 'cancelled') {
           const db = await getDb();
-          const nextSettings = await markBackupOrExportCompleted(db, new Date().toISOString());
+          const nextSettings = await markBackupOrExportCompleted(
+            db,
+            new Date().toISOString(),
+            dataEpochRef.current
+          );
           setSettings(nextSettings);
           setBackupDismissed(false);
           showToast(
@@ -1264,7 +1418,11 @@ export function AppProvider({
         });
         const filename = downloadJsonBackup(payload);
         const db = await getDb();
-        const nextSettings = await markBackupOrExportCompleted(db, exportedAt);
+        const nextSettings = await markBackupOrExportCompleted(
+          db,
+          exportedAt,
+          dataEpochRef.current
+        );
         setSettings(nextSettings);
         setBackupDismissed(false);
         showToast(`Downloaded backup ${filename}.`);
@@ -1279,6 +1437,10 @@ export function AppProvider({
         async () => {
           const db = await getDb();
           const restored = await restoreBackupAtomic(db, payload);
+          pendingUndoEpochRef.current += 1;
+          setLastDeletedTx(null);
+          dataEpochRef.current = restored.dataEpoch;
+          setDataEpoch(restored.dataEpoch);
           setAccounts(restored.accounts);
           setCategories(restored.categories);
           setTransactions(restored.transactions);
@@ -1288,13 +1450,65 @@ export function AppProvider({
           setPreselectedAccountId(null);
           setSaveBanner(null);
           setFiltersState(INITIAL_FILTERS);
+          setManageJumpTarget(null);
+          const visibleAccountsCount = restored.accounts.filter((a) => !a.deleted).length;
+          postDataChanged();
           showToast(
-            `Restored ${restored.accounts.length} accounts and ${restored.transactions.length} transactions.`
+            `Restored ${visibleAccountsCount} accounts and ${restored.transactions.length} transactions.`
           );
           setView('home');
         }
       ),
-    [getDb, runWithErrorToast, showToast]
+    [getDb, postDataChanged, runWithErrorToast, showToast]
+  );
+
+  const clearAllData = useCallback(
+    async (masterPassword: string = ''): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const auth = await verifyCurrentMaster(masterPassword, true);
+      if (!auth.ok) {
+        return { ok: false, error: auth.error };
+      }
+      try {
+        const db = await getDb();
+        const reset = await clearAllDataAtomic(db);
+        pendingUndoEpochRef.current += 1;
+        setLastDeletedTx(null);
+        securityRecordRef.current = null;
+        setSecurityRecord(null);
+        updateUnlocked(false);
+        backgroundedAtRef.current = null;
+        resetThrottleState();
+        setPinModalMode(null);
+        themeToggledDuringInitRef.current = false;
+        dataEpochRef.current = reset.dataEpoch;
+        setDataEpoch(reset.dataEpoch);
+        setAccounts(reset.accounts);
+        setCategories(reset.categories);
+        setTransactions(reset.transactions);
+        setSettings(reset.settings);
+        setBackupDismissed(false);
+        setSelectedBankId(null);
+        setPreselectedAccountId(null);
+        setSaveBanner(null);
+        setFiltersState(INITIAL_FILTERS);
+        setSelectedMonthState(getCurrentMonthYM());
+        setManageJumpTarget(null);
+        setView('home');
+        postDataChanged();
+        showToast('All app data cleared. Starting fresh.', 'success');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Could not clear app data. Please try again.' };
+      }
+    },
+    [
+      getDb,
+      postDataChanged,
+      resetThrottleState,
+      showToast,
+      updateUnlocked,
+      verifyCurrentMaster,
+    ]
   );
 
   const value = useMemo<AppContextValue>(
@@ -1318,6 +1532,7 @@ export function AppProvider({
       hasPin,
       isUnlocked,
       isLocked,
+      dataEpoch,
       pinModalMode,
       failedPinAttempts,
       pinCooldownUntil,
@@ -1354,6 +1569,7 @@ export function AppProvider({
       renameAccount,
       adjustAccountBalance,
       setAccountArchived,
+      deleteAccount,
       addCategory,
       renameCategory,
       setCategoryHidden,
@@ -1361,6 +1577,7 @@ export function AppProvider({
       exportCsv,
       downloadBackup,
       restoreBackup,
+      clearAllData,
     }),
     [
       loading,
@@ -1382,6 +1599,7 @@ export function AppProvider({
       hasPin,
       isUnlocked,
       isLocked,
+      dataEpoch,
       pinModalMode,
       failedPinAttempts,
       pinCooldownUntil,
@@ -1418,6 +1636,7 @@ export function AppProvider({
       renameAccount,
       adjustAccountBalance,
       setAccountArchived,
+      deleteAccount,
       addCategory,
       renameCategory,
       setCategoryHidden,
@@ -1425,6 +1644,7 @@ export function AppProvider({
       exportCsv,
       downloadBackup,
       restoreBackup,
+      clearAllData,
     ]
   );
 

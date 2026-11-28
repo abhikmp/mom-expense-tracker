@@ -15,6 +15,8 @@ export interface BankAccount {
   startingBalancePaise: number;
   createdAt: string;
   archived: boolean;
+  deleted?: boolean;
+  deletedAt?: string;
 }
 
 export interface Category {
@@ -69,6 +71,11 @@ export interface SecurityThrottleRecord {
   pinCooldownUntil: number;
   failedMasterAttempts: number;
   masterCooldownUntil: number;
+}
+
+export interface DataEpochRecord {
+  key: 'data-epoch';
+  epoch: string;
 }
 
 export interface FilterState {

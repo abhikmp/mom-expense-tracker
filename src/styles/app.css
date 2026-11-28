@@ -220,6 +220,8 @@ button { touch-action: manipulation; }
 @media (hover: hover) and (pointer: fine) {
   .btn-primary:not(:disabled):hover { background: var(--color-primary-hover); }
   .btn-secondary:not(:disabled):hover, .icon-btn:hover, .btn-ghost:hover, .link-btn:hover { background: var(--color-muted); }
+  .btn-danger-outline:not(:disabled):hover { background: var(--color-destructive-bg); }
+  .btn-danger-fill:not(:disabled):hover { background: #B91C1C; }
   .tx-row-btn:hover, .account-row-btn:hover { background: var(--color-muted); }
 }
 
@@ -232,6 +234,26 @@ button { touch-action: manipulation; }
   border-radius: var(--radius-card);
   padding: var(--card-pad);
 }
+.card-danger {
+  background: color-mix(in srgb, var(--color-destructive-bg) 34%, var(--color-card));
+  border-color: var(--color-destructive-border);
+}
+.danger-header { display: flex; align-items: flex-start; gap: 12px; }
+.danger-badge {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--color-destructive-bg);
+  border: 1px solid var(--color-destructive-border);
+  color: var(--color-destructive-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.danger-copy { min-width: 0; flex: 1; }
+.danger-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.section-title-danger { color: var(--color-destructive-ink); }
 
 .card-flush { padding: 0; overflow: hidden; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
@@ -353,16 +375,32 @@ button { touch-action: manipulation; }
 .tx-row-btn:last-child { border-bottom: 0; }
 .tx-left { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
 .tx-primary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 600; color: var(--color-foreground); }
-.tx-meta { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); line-height: 1.35; }
+.tx-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-muted-foreground);
+  line-height: 1.35;
+}
+.tx-meta-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
 .tx-right { flex: none; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .tx-amount { font-size: 17px; font-weight: 700; color: var(--color-foreground); white-space: nowrap; }
 .tx-amount-positive { color: var(--color-positive); }
 .tx-date { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); white-space: nowrap; }
 
 .pill { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex: none; }
+.pill-sm { min-height: 19px; padding: 1px 7px; font-size: 11px; }
 .pill-neutral { background: var(--color-muted); color: var(--color-label); }
 .pill-positive { background: var(--color-positive-bg); color: var(--color-positive-ink); }
 .pill-secondary { background: var(--color-secondary-soft); color: var(--color-secondary-ink); }
+.pill-danger { background: var(--color-destructive-bg); color: var(--color-destructive-ink); }
 
 /* ==========================================================================
    FORMS, SEGMENTED TOGGLES, CHIPS & MANAGE

@@ -39,7 +39,9 @@ function validateAccount(item: unknown): item is BankAccount {
     isNonEmptyString(item.name) &&
     isSafeInt(item.startingBalancePaise) &&
     typeof item.createdAt === 'string' &&
-    typeof item.archived === 'boolean'
+    typeof item.archived === 'boolean' &&
+    (item.deleted === undefined || typeof item.deleted === 'boolean') &&
+    (item.deletedAt === undefined || typeof item.deletedAt === 'string')
   );
 }
 

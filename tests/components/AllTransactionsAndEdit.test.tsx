@@ -489,4 +489,76 @@ describe('AllTransactionsView & EditTransactionDialog', () => {
     const openDialog = screen.getByRole('dialog', { name: 'Edit Transaction' });
     expect(within(openDialog).getByLabelText('Amount (₹)')).toHaveValue('999');
   });
+
+  it('shows Deleted Acct pill on transactions for soft-deleted accounts and keeps full edit/delete support in EditTransactionDialog', async () => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    const db = await openAppDb(dbName);
+    await saveAccount(db, {
+      id: 'acc-del-old',
+      name: 'ICICI Old',
+      startingBalancePaise: 500_000,
+      createdAt: '2026-10-01T08:00:00.000Z',
+      archived: true,
+      deleted: true,
+      deletedAt: '2026-11-20T10:00:00.000Z',
+    });
+    await saveAccount(db, {
+      id: 'acc-active-same',
+      name: 'ICICI Old',
+      startingBalancePaise: 200_000,
+      createdAt: '2026-11-21T08:00:00.000Z',
+      archived: false,
+    });
+    await createTransactionAtomic(
+      db,
+      makeTx({
+        id: 'tx-old-del',
+        accountId: 'acc-del-old',
+        amountPaise: 75_000,
+        note: 'Old ICICI entry',
+      })
+    );
+    await createTransactionAtomic(
+      db,
+      makeTx({
+        id: 'tx-new-active',
+        accountId: 'acc-active-same',
+        amountPaise: 25_000,
+        note: 'New ICICI entry',
+      })
+    );
+    db.close();
+
+    render(
+      <AppProvider dbName={dbName}>
+        <AllTxHarness />
+      </AppProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('loading')).not.toBeInTheDocument();
+    });
+
+    const oldRow = screen.getByRole('button', { name: /Old ICICI entry/i });
+    const newRow = screen.getByRole('button', { name: /New ICICI entry/i });
+    expect(within(oldRow).getByText('Deleted Acct')).toBeInTheDocument();
+    expect(within(newRow).queryByText('Deleted Acct')).not.toBeInTheDocument();
+
+    await user.click(oldRow);
+    const dialog = screen.getByRole('dialog', { name: 'Edit Transaction' });
+    const select = within(dialog).getByLabelText('Bank Account') as HTMLSelectElement;
+    expect(select).toHaveValue('acc-del-old');
+    expect(within(select).getByRole('option', { name: 'ICICI Old (Deleted)' })).toBeInTheDocument();
+
+    const noteInput = within(dialog).getByLabelText('Note');
+    await user.clear(noteInput);
+    await user.type(noteInput, 'Updated old entry');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Updated old entry/i })).toBeInTheDocument();
+  });
 });

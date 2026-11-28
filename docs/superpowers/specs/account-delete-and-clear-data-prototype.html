@@ -1,0 +1,1938 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Mom's Expense Tracker — Delete Account &amp; Clear Data Prototype</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* ==========================================================================
+       APPROVED DESIGN TOKENS — Soft Cards (Light Default + High-Contrast Dark)
+       ========================================================================== */
+    :root,
+    [data-theme="light"] {
+      --outer-backdrop: #E2E8F0;
+      --color-background: #F8FAFC;
+      --color-card: #FFFFFF;
+      --color-muted: #EEF2F6;
+      --color-foreground: #020617;
+      --color-label: #334155;
+      --color-muted-foreground: #475569;
+      --color-primary: #0F172A;
+      --color-on-primary: #FFFFFF;
+      --color-primary-hover: #1E293B;
+      --color-secondary: #1E3A8A;
+      --color-secondary-soft: #DBEAFE;
+      --color-secondary-ink: #1E3A8A;
+      --color-bar-rest: #64748B;
+      --color-border: #E2E8F0;
+      --color-rule: #F1F5F9;
+      --color-control: #CBD5E1;
+
+      --color-positive: #166534;
+      --color-positive-bg: #DCFCE7;
+      --color-positive-ink: #14532D;
+
+      --color-warning-bg: #FFFBEB;
+      --color-warning-border: #FDE68A;
+      --color-warning-ink: #78350F;
+
+      --color-destructive: #DC2626;
+      --color-destructive-bg: #FEE2E2;
+      --color-destructive-ink: #991B1B;
+      --color-destructive-border: #FCA5A5;
+
+      --nav-pill-bg: #DBEAFE;
+      --nav-pill-ink: #1E3A8A;
+      --backdrop-scrim: rgba(2, 6, 23, 0.5);
+
+      --font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+      --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+      --radius-card: 20px;
+      --radius-control: 14px;
+      --radius-chip: 999px;
+      --space-gap: 16px;
+      --card-pad: 18px;
+      --row-pad-y: 14px;
+    }
+
+    [data-theme="dark"] {
+      --outer-backdrop: #05080F;
+      --color-background: #0B0F17;
+      --color-card: #131A26;
+      --color-muted: #1C2536;
+      --color-foreground: #F8FAFC;
+      --color-label: #E2E8F0;
+      --color-muted-foreground: #B6C2D2;
+      --color-primary: #F8FAFC;
+      --color-on-primary: #0F172A;
+      --color-primary-hover: #E2E8F0;
+      --color-secondary: #5B9BF8;
+      --color-secondary-soft: #172554;
+      --color-secondary-ink: #BFDBFE;
+      --color-bar-rest: #64748B;
+      --color-border: #232D3F;
+      --color-rule: #1B2332;
+      --color-control: #334155;
+
+      --color-positive: #4ADE80;
+      --color-positive-bg: #143322;
+      --color-positive-ink: #86EFAC;
+
+      --color-warning-bg: #261D0B;
+      --color-warning-border: #6B4C11;
+      --color-warning-ink: #FDE68A;
+
+      --color-destructive: #DC2626;
+      --color-destructive-bg: #3B1518;
+      --color-destructive-ink: #FCA5A5;
+      --color-destructive-border: #7F1D1D;
+
+      --nav-pill-bg: #172554;
+      --nav-pill-ink: #93C5FD;
+      --backdrop-scrim: rgba(0, 0, 0, 0.72);
+      color-scheme: dark;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html {
+      font-family: var(--font-sans);
+      background: var(--outer-backdrop);
+      color: var(--color-foreground);
+      font-size: 16px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: var(--outer-backdrop);
+      color: var(--color-foreground);
+    }
+
+    button, input, select, textarea { font: inherit; color: inherit; }
+    input::placeholder, textarea::placeholder { color: var(--color-muted-foreground); opacity: 0.8; }
+    button { touch-action: manipulation; }
+
+    .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+    /* ==========================================================================
+       PROTOTYPE SIMULATION BAR (Outside Phone Frame)
+       ========================================================================== */
+    .proto-shell {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 0;
+    }
+
+    .proto-bar {
+      width: 100%;
+      max-width: 430px;
+      background: var(--color-card);
+      border-bottom: 1px solid var(--color-border);
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13px;
+    }
+
+    @media (min-width: 480px) {
+      .proto-shell { padding: 16px; }
+      .proto-bar {
+        border: 1px solid var(--color-border);
+        border-radius: 18px;
+      }
+    }
+
+    .proto-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .proto-title {
+      font-weight: 700;
+      font-size: 13px;
+      color: var(--color-foreground);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .proto-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .proto-btn {
+      min-height: 34px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid var(--color-control);
+      background: var(--color-background);
+      color: var(--color-foreground);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+
+    .proto-btn[aria-pressed="true"] {
+      background: var(--color-secondary-soft);
+      border-color: var(--color-secondary);
+      color: var(--color-secondary-ink);
+    }
+
+    .proto-btn:active { transform: scale(0.97); }
+    .proto-btn:focus-visible { outline: 2px solid var(--color-secondary); outline-offset: 2px; }
+    @media (hover: hover) and (pointer: fine) {
+      .proto-btn:hover { background: var(--color-muted); }
+    }
+
+    .proto-creds {
+      font-size: 12px;
+      color: var(--color-muted-foreground);
+      line-height: 1.4;
+    }
+
+    .proto-creds code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--color-muted);
+      color: var(--color-foreground);
+      padding: 1px 5px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+
+    /* ==========================================================================
+       PHONE-ONLY ANDROID APP SHELL
+       ========================================================================== */
+    .phone-frame {
+      width: 100%;
+      max-width: 430px;
+      min-height: calc(100dvh - 118px);
+      background: var(--color-background);
+      display: flex;
+      flex-direction: column;
+      position: relative;
+    }
+
+    @media (min-width: 480px) {
+      .phone-frame {
+        min-height: 760px;
+        border: 1px solid var(--color-border);
+        border-radius: 28px;
+        overflow: clip;
+      }
+    }
+
+    .android-topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--color-card);
+      border-bottom: 1px solid var(--color-border);
+      padding: calc(6px + env(safe-area-inset-top)) 16px 6px;
+      min-height: 60px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .topbar-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .topbar-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.01em;
+      color: var(--color-foreground);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+
+    .phone-scroll {
+      flex: 1;
+      padding: 16px 16px calc(92px + env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-gap);
+    }
+
+    /* ==========================================================================
+       BUTTONS & TOUCH TARGETS
+       ========================================================================== */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      padding: 0 16px;
+      border-radius: var(--radius-control);
+      border: 1px solid transparent;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn:not(:disabled):active, .icon-btn:active, .chip-btn:active, .tx-row-btn:active, .account-row-btn:active, .android-nav-btn:active, .seg-btn:active {
+      transform: scale(0.97);
+    }
+    .btn:focus-visible, .icon-btn:focus-visible, .chip-btn:focus-visible, .tx-row-btn:focus-visible, .account-row-btn:focus-visible, .android-nav-btn:focus-visible, .seg-btn:focus-visible, .link-btn:focus-visible {
+      outline: 2px solid var(--color-secondary);
+      outline-offset: 2px;
+    }
+
+    .btn-primary { background: var(--color-primary); color: var(--color-on-primary); }
+    .btn-secondary { background: var(--color-card); color: var(--color-foreground); border-color: var(--color-control); }
+    .btn-ghost { background: transparent; color: var(--color-foreground); padding: 0 10px; }
+    .btn-danger-outline { background: var(--color-card); color: var(--color-destructive-ink); border-color: var(--color-destructive-border); }
+    .btn-danger-fill { background: var(--color-destructive); color: #FFFFFF; }
+    .btn-sm { min-height: 42px; padding: 0 12px; font-size: 14px; }
+    .btn-block { width: 100%; }
+
+    .link-btn {
+      min-height: 44px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: var(--color-secondary-ink);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 48px;
+      min-height: 48px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--color-foreground);
+      cursor: pointer;
+      flex: none;
+      transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+    .icon-btn-outlined { border-color: var(--color-control); background: var(--color-card); border-radius: var(--radius-control); }
+
+    @media (hover: hover) and (pointer: fine) {
+      .btn-primary:not(:disabled):hover { background: var(--color-primary-hover); }
+      .btn-secondary:not(:disabled):hover, .icon-btn:hover, .btn-ghost:hover, .link-btn:hover { background: var(--color-muted); }
+      .btn-danger-outline:not(:disabled):hover { background: var(--color-destructive-bg); }
+      .btn-danger-fill:not(:disabled):hover { background: #B91C1C; }
+      .tx-row-btn:hover, .account-row-btn:hover { background: var(--color-muted); }
+    }
+
+    /* ==========================================================================
+       CARDS, LOCKED STATES & BANNERS
+       ========================================================================== */
+    .card {
+      background: var(--color-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-card);
+      padding: var(--card-pad);
+    }
+    .card-danger {
+      background: color-mix(in srgb, var(--color-destructive-bg) 34%, var(--color-card));
+      border-color: var(--color-destructive-border);
+    }
+    .danger-header {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .danger-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--color-destructive-bg);
+      border: 1px solid var(--color-destructive-border);
+      color: var(--color-destructive-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+    .danger-copy {
+      min-width: 0;
+      flex: 1;
+    }
+    .danger-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .card-flush { padding: 0; overflow: hidden; }
+    .card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+    .card-header-padded { padding: var(--card-pad) var(--card-pad) 12px; margin-bottom: 0; border-bottom: 1px solid var(--color-rule); }
+    .section-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.3; color: var(--color-foreground); }
+    .section-title-danger { color: var(--color-destructive-ink); }
+    .sub-caption { margin: 2px 0 0; font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); line-height: 1.35; }
+    .app-version { margin: 4px 0 0; text-align: center; font-size: 12px; font-weight: 500; color: var(--color-muted-foreground); }
+
+    .lock-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 28px 20px;
+      gap: 12px;
+    }
+    .lock-badge {
+      width: 56px;
+      height: 56px;
+      border-radius: 18px;
+      background: var(--color-secondary-soft);
+      color: var(--color-secondary-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+    .lock-card-title { margin: 0; font-size: 18px; font-weight: 700; color: var(--color-foreground); line-height: 1.3; }
+    .lock-card-copy { margin: 0; font-size: 14px; color: var(--color-muted-foreground); max-width: 28ch; line-height: 1.45; }
+    .lock-card-actions { display: flex; flex-direction: column; gap: 8px; width: 100%; margin-top: 4px; }
+
+    .banner { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--radius-card); border: 1px solid var(--color-border); animation: bannerEnter 180ms var(--ease-out); }
+    .banner-warning { background: var(--color-warning-bg); border-color: var(--color-warning-border); color: var(--color-warning-ink); }
+    .banner-success { background: var(--color-positive-bg); border-color: var(--color-positive-bg); color: var(--color-positive-ink); }
+    .banner-error { background: var(--color-destructive-bg); border-color: var(--color-destructive-border); color: var(--color-destructive-ink); }
+    .banner-copy { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; font-weight: 500; line-height: 1.4; }
+    .banner-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    @keyframes bannerEnter { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+
+    .balance-label { font-size: 14px; font-weight: 500; color: var(--color-muted-foreground); }
+    .balance-hero { margin: 4px 0 0; font-size: 32px; font-weight: 700; line-height: 1.15; letter-spacing: -0.02em; color: var(--color-foreground); }
+
+    .account-rows { display: flex; flex-direction: column; }
+    .account-row-btn {
+      width: 100%;
+      min-height: 62px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: var(--row-pad-y) var(--card-pad);
+      border: 0;
+      border-bottom: 1px solid var(--color-rule);
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+    .account-row-btn:last-child { border-bottom: 0; }
+    .account-name { font-size: 16px; font-weight: 600; color: var(--color-foreground); }
+    .account-sub { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); }
+    .account-right { display: flex; align-items: center; gap: 8px; flex: none; }
+    .account-amount { font-size: 17px; font-weight: 700; color: var(--color-foreground); white-space: nowrap; }
+    .row-chevron { color: var(--color-muted-foreground); display: inline-flex; align-items: center; }
+
+    /* Spending & Transaction Rows */
+    .spend-header { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+    .spend-header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .month-switcher { display: inline-flex; align-items: center; gap: 4px; }
+    .month-label { min-width: 112px; text-align: center; font-size: 14px; font-weight: 600; color: var(--color-foreground); }
+    .spend-list { display: flex; flex-direction: column; gap: 14px; }
+    .spend-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+    .spend-cat { font-size: 15px; font-weight: 600; color: var(--color-foreground); display: flex; align-items: center; gap: 8px; }
+    .spend-pct { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); }
+    .spend-val { font-size: 16px; font-weight: 700; color: var(--color-foreground); white-space: nowrap; }
+    .spend-track { height: 8px; width: 100%; border-radius: 999px; background: var(--color-muted); overflow: hidden; }
+    .spend-fill { height: 100%; border-radius: 999px; background: var(--color-bar-rest); transition: width 220ms var(--ease-out); }
+    .spend-fill-lead { background: var(--color-secondary); }
+
+    .tx-list { display: flex; flex-direction: column; }
+    .tx-row-btn {
+      width: 100%;
+      min-height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: var(--row-pad-y) var(--card-pad);
+      border: 0;
+      border-bottom: 1px solid var(--color-rule);
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+    }
+    .tx-row-btn:last-child { border-bottom: 0; }
+    .tx-left { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+    .tx-primary { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 16px; font-weight: 600; color: var(--color-foreground); }
+    .tx-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--color-muted-foreground);
+      line-height: 1.35;
+    }
+    .tx-meta-account {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .tx-right { flex: none; text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+    .tx-amount { font-size: 17px; font-weight: 700; color: var(--color-foreground); white-space: nowrap; }
+    .tx-amount-positive { color: var(--color-positive); }
+    .tx-date { font-size: 13px; font-weight: 500; color: var(--color-muted-foreground); white-space: nowrap; }
+
+    .pill { display: inline-flex; align-items: center; min-height: 22px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; flex: none; }
+    .pill-sm { min-height: 19px; padding: 1px 7px; font-size: 11px; }
+    .pill-neutral { background: var(--color-muted); color: var(--color-label); }
+    .pill-positive { background: var(--color-positive-bg); color: var(--color-positive-ink); }
+    .pill-secondary { background: var(--color-secondary-soft); color: var(--color-secondary-ink); }
+    .pill-danger { background: var(--color-destructive-bg); color: var(--color-destructive-ink); }
+
+    /* ==========================================================================
+       FORMS, SEGMENTED TOGGLES, CHIPS & MANAGE
+       ========================================================================== */
+    .form-stack { display: flex; flex-direction: column; gap: 16px; }
+    .field-label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--color-label); }
+    .field-hint { margin: 6px 0 0; font-size: 13px; color: var(--color-muted-foreground); line-height: 1.4; }
+    .field-error { margin: 6px 0 0; font-size: 14px; font-weight: 600; color: var(--color-destructive-ink); }
+
+    .segmented-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 999px; background: var(--color-muted); border: 1px solid var(--color-border); }
+    .seg-btn { min-height: 44px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--color-label); font-size: 15px; font-weight: 600; cursor: pointer; transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 140ms var(--ease-out); }
+    .seg-btn[aria-pressed="true"] { background: var(--color-card); color: var(--color-foreground); border-color: var(--color-control); }
+    .segmented-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+
+    .amount-box { display: flex; align-items: center; gap: 8px; padding: 8px 14px; min-height: 62px; border: 1.5px solid var(--color-control); border-radius: var(--radius-control); background: var(--color-card); }
+    .amount-box:focus-within { border-color: var(--color-secondary); outline: 2px solid var(--color-secondary-soft); }
+    .amount-currency { font-size: 26px; font-weight: 700; color: var(--color-muted-foreground); }
+    .amount-input { width: 100%; border: 0; outline: none; background: transparent; font-size: 28px; font-weight: 700; color: var(--color-foreground); }
+
+    .text-input, .select-input { width: 100%; min-height: 48px; padding: 0 12px; border: 1px solid var(--color-control); border-radius: var(--radius-control); background: var(--color-card); color: var(--color-foreground); font-size: 16px; }
+    .text-input:focus, .select-input:focus { outline: 2px solid var(--color-secondary); outline-offset: 1px; }
+    .text-input:disabled { opacity: 0.6; cursor: not-allowed; background: var(--color-muted); }
+
+    .pin-input { letter-spacing: 0.25em; font-size: 20px; font-weight: 700; text-align: center; }
+
+    .input-with-toggle { position: relative; display: flex; align-items: center; }
+    .input-with-toggle .text-input { padding-right: 52px; }
+    .input-eye-btn {
+      position: absolute;
+      right: 2px;
+      min-width: 44px;
+      min-height: 44px;
+      border: 0;
+      border-radius: 12px;
+      background: transparent;
+      color: var(--color-muted-foreground);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .input-eye-btn:focus-visible { outline: 2px solid var(--color-secondary); outline-offset: 1px; }
+    @media (hover: hover) and (pointer: fine) {
+      .input-eye-btn:hover { color: var(--color-foreground); background: var(--color-muted); }
+    }
+
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip-btn { min-height: 48px; padding: 0 16px; border-radius: var(--radius-chip); border: 1px solid var(--color-control); background: var(--color-card); color: var(--color-foreground); font-size: 15px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 140ms var(--ease-out); }
+    .chip-btn[aria-pressed="true"] { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); font-weight: 600; }
+    .chip-add-btn { border-style: dashed; color: var(--color-secondary-ink); border-color: var(--color-secondary); background: transparent; }
+
+    .filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .manage-item { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--color-rule); }
+    .manage-item:last-child { border-bottom: 0; padding-bottom: 0; }
+    .inline-editor { padding: 12px; border-radius: var(--radius-control); background: var(--color-background); border: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 10px; width: 100%; }
+
+    /* ==========================================================================
+       ANDROID BOTTOM NAVIGATION BAR
+       ========================================================================== */
+    .android-bottom-nav {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: 0;
+      width: 100%;
+      max-width: 430px;
+      z-index: 40;
+      background: var(--color-card);
+      border-top: 1px solid var(--color-border);
+      padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (min-width: 480px) {
+      .android-bottom-nav { position: sticky; left: auto; transform: none; max-width: 100%; }
+      .phone-scroll { padding-bottom: 20px; }
+    }
+
+    .android-nav-btn { min-height: 54px; padding: 4px 8px; border: 0; border-radius: 12px; background: transparent; color: var(--color-muted-foreground); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 13px; font-weight: 600; cursor: pointer; transition: color 140ms var(--ease-out), transform 140ms var(--ease-out); }
+    .nav-icon-pill { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 30px; border-radius: 999px; transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out); }
+    .android-nav-btn[aria-current="page"] { color: var(--color-foreground); }
+    .android-nav-btn[aria-current="page"] .nav-icon-pill { background: var(--nav-pill-bg); color: var(--nav-pill-ink); }
+
+    /* ==========================================================================
+       CENTERED DIALOGS
+       ========================================================================== */
+    .overlay-backdrop { position: fixed; inset: 0; z-index: 100; background: var(--backdrop-scrim); display: flex; align-items: center; justify-content: center; padding: 16px; animation: fadeOverlay 160ms var(--ease-out); }
+    .dialog-panel { width: 100%; max-width: 400px; max-height: 86dvh; overflow-y: auto; background: var(--color-card); border: 1px solid var(--color-border); border-radius: 20px; padding: 20px; animation: dialogIn 200ms var(--ease-out); }
+    @keyframes fadeOverlay { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes dialogIn { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+    }
+
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .row-gap-8 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .empty-box { padding: 22px 14px; text-align: center; border: 1px dashed var(--color-control); border-radius: var(--radius-control); color: var(--color-muted-foreground); font-size: 15px; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    const TODAY = "2026-11-28";
+    const APP_VERSION = "1.0.0";
+    const DEFAULT_CATEGORIES = [
+      { id: "cat-groceries", name: "Groceries", hidden: false, sortOrder: 1 },
+      { id: "cat-bills", name: "Bills", hidden: false, sortOrder: 2 },
+      { id: "cat-medical", name: "Medical", hidden: false, sortOrder: 3 },
+      { id: "cat-household", name: "Household", hidden: false, sortOrder: 4 },
+      { id: "cat-travel", name: "Travel", hidden: false, sortOrder: 5 },
+      { id: "cat-other", name: "Other", hidden: false, sortOrder: 6 }
+    ];
+
+    function createInitialState() {
+      return {
+        theme: "light",
+        view: "manage",
+        selectedBankId: null,
+        selectedMonth: "2026-11",
+        lastUsedAccountId: "acc-sbi",
+        statusToast: null,
+        statusToastTone: "success",
+        statusToastTimer: null,
+        saveBanner: null,
+        saveBannerTimer: null,
+        filters: { fromDate: "", toDate: "", typeKey: "all", categoryId: "all" },
+
+        hasPin: true,
+        pinCode: "1234",
+        masterPassword: "momsecret123",
+        isUnlocked: true,
+        failedPinAttempts: 0,
+        pinCooldownUntil: 0,
+        failedMasterAttempts: 0,
+        masterCooldownUntil: 0,
+        cooldownTimer: null,
+
+        pinModal: null,
+        deleteAccountModalId: null,
+        clearDataModal: null, // null | { masterInput: string, showMaster: boolean, confirmText: string, error: string }
+        editingTxId: null,
+        confirmDeleteTx: false,
+
+        expensePaymentModes: ["GPay", "Cash", "Card"],
+        transferPaymentModes: ["GPay", "Cash", "Cheque"],
+        depositModes: ["Cash", "Cheque"],
+        recordForm: {
+          type: "expense",
+          direction: "outgoing",
+          amount: "",
+          accountId: "acc-sbi",
+          categoryId: "cat-groceries",
+          expenseMode: "GPay",
+          transferMode: "GPay",
+          depositMode: "Cash",
+          date: TODAY,
+          note: "",
+          error: ""
+        },
+
+        accounts: [
+          { id: "acc-sbi", name: "SBI Savings", startingBalancePaise: 4650000, createdAt: "2026-10-01T09:00:00Z", archived: false, deleted: false },
+          { id: "acc-hdfc", name: "HDFC Bank", startingBalancePaise: 1580000, createdAt: "2026-10-01T09:05:00Z", archived: false, deleted: false },
+          { id: "acc-canara", name: "Canara Pension", startingBalancePaise: 100000, createdAt: "2026-09-15T09:00:00Z", archived: true, deleted: false },
+          { id: "acc-axis", name: "Axis Old", startingBalancePaise: 250000, createdAt: "2026-09-01T09:00:00Z", archived: true, deleted: false },
+          { id: "acc-icici-old", name: "ICICI Old", startingBalancePaise: 0, createdAt: "2026-08-10T09:00:00Z", archived: true, deleted: true, deletedAt: "2026-11-12T10:00:00Z" }
+        ],
+        categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
+        transactions: [
+          { id: "tx-14", type: "expense", direction: "outgoing", amountPaise: 48500, accountId: "acc-sbi", categoryId: "cat-groceries", mode: "GPay", date: "2026-11-28", note: "Vegetables & milk", createdAt: "2026-11-28T08:15:00Z" },
+          { id: "tx-13", type: "expense", direction: "outgoing", amountPaise: 124050, accountId: "acc-hdfc", categoryId: "cat-medical", mode: "Card", date: "2026-11-25", note: "Apollo Pharmacy", createdAt: "2026-11-25T17:10:00Z" },
+          { id: "tx-12", type: "expense", direction: "outgoing", amountPaise: 100000, accountId: "acc-canara", categoryId: "cat-bills", mode: "Cash", date: "2026-11-22", note: "Water bill (Canara)", createdAt: "2026-11-22T11:30:00Z" },
+          { id: "tx-11", type: "expense", direction: "outgoing", amountPaise: 75000, accountId: "acc-icici-old", categoryId: "cat-household", mode: "Card", date: "2026-11-10", note: "Kitchen utensils", createdAt: "2026-11-10T14:20:00Z" },
+          { id: "tx-10", type: "deposit", direction: "incoming", amountPaise: 75000, accountId: "acc-icici-old", categoryId: null, mode: "Cash", date: "2026-11-05", note: "Closing adjustment", createdAt: "2026-11-05T10:00:00Z" },
+          { id: "tx-09", type: "expense", direction: "outgoing", amountPaise: 96500, accountId: "acc-hdfc", categoryId: "cat-groceries", mode: "Card", date: "2026-11-15", note: "More Supermarket", createdAt: "2026-11-15T18:00:00Z" },
+          { id: "tx-08", type: "transfer", direction: "incoming", amountPaise: 500000, accountId: "acc-sbi", categoryId: null, mode: "GPay", date: "2026-11-03", note: "Monthly allowance", createdAt: "2026-11-03T09:00:00Z" }
+        ]
+      };
+    }
+
+    let state = createInitialState();
+
+    const ICONS = {
+      house: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M152 208V160a8 8 0 0 0-8-8h-32a8 8 0 0 0-8 8v48a8 8 0 0 1-8 8H48a8 8 0 0 1-8-8V115.54a8 8 0 0 1 2.62-5.92l80-75.54a8 8 0 0 1 10.76 0l80 75.54a8 8 0 0 1 2.62 5.92V208a8 8 0 0 1-8 8h-48a8 8 0 0 1-8-8Z"/></svg>`,
+      plusCircle: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="128" cy="128" r="96"/><line x1="88" y1="128" x2="168" y2="128"/><line x1="128" y1="88" x2="128" y2="168"/></svg>`,
+      sliders: `<svg width="16" height="16" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="40" y1="80" x2="216" y2="80"/><line x1="40" y1="176" x2="216" y2="176"/><circle cx="96" cy="80" r="20" fill="var(--color-card)"/><circle cx="160" cy="176" r="20" fill="var(--color-card)"/></svg>`,
+      moon: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M210.69 158.18A96.78 96.78 0 0 1 192 160 96.11 96.11 0 0 1 96 64a96.78 96.78 0 0 1 1.82-18.69A88.06 88.06 0 1 0 210.69 158.18Z"/></svg>`,
+      sun: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="128" cy="128" r="52"/><line x1="128" y1="24" x2="128" y2="48"/><line x1="128" y1="208" x2="128" y2="232"/><line x1="24" y1="128" x2="48" y2="128"/><line x1="208" y1="128" x2="232" y2="128"/><line x1="54.46" y1="54.46" x2="71.43" y2="71.43"/><line x1="184.57" y1="184.57" x2="201.54" y2="201.54"/><line x1="201.54" y1="54.46" x2="184.57" y2="71.43"/><line x1="71.43" y1="184.57" x2="54.46" y2="201.54"/></svg>`,
+      arrowLeft: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="216" y1="128" x2="40" y2="128"/><polyline points="112 56 40 128 112 200"/></svg>`,
+      caretLeft: `<svg width="16" height="16" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="160 208 80 128 160 48"/></svg>`,
+      caretRight: `<svg width="16" height="16" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="96 48 176 128 96 208"/></svg>`,
+      check: `<svg width="18" height="18" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="40 144 96 200 224 72"/></svg>`,
+      warning: `<svg width="18" height="18" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M114.15 39.89 25.88 192.11A16 16 0 0 0 39.73 216H216.27a16 16 0 0 0 13.85-23.89L141.85 39.89a16 16 0 0 0-27.7 0Z"/><line x1="128" y1="104" x2="128" y2="144"/><circle cx="128" cy="176" r="10" fill="currentColor"/></svg>`,
+      lock: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="40" y="88" width="176" height="128" rx="8"/><path d="M88 88V56a40 40 0 0 1 80 0v32"/><circle cx="128" cy="152" r="12" fill="currentColor"/></svg>`,
+      lockLg: `<svg width="26" height="26" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="40" y="88" width="176" height="128" rx="8"/><path d="M88 88V56a40 40 0 0 1 80 0v32"/><circle cx="128" cy="152" r="12" fill="currentColor"/></svg>`,
+      shield: `<svg width="18" height="18" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M216 112V56a8 8 0 0 0-8-8H48a8 8 0 0 0-8 8v56c0 96 88 120 88 120s88-24 88-120Z"/></svg>`,
+      eye: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M128 56C48 56 16 128 16 128s32 72 112 72 112-72 112-72-32-72-112-72Z"/><circle cx="128" cy="128" r="32"/></svg>`,
+      eyeSlash: `<svg width="20" height="20" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="48" y1="40" x2="208" y2="216"/><path d="M154.91 157.6a40 40 0 0 1-53.82-59.2"/><path d="M135.53 88.71a40 40 0 0 1 32.3 35.53"/><path d="M208.61 169.1C230.41 149.58 240 128 240 128S208 56 128 56a126 126 0 0 0-20.68 1.68"/><path d="M74 68.6C33.23 89.24 16 128 16 128s32 72 112 72a118.05 118.05 0 0 0 54-12.6"/></svg>`,
+      trash: `<svg width="18" height="18" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="216" y1="56" x2="40" y2="56"/><line x1="104" y1="104" x2="104" y2="168"/><line x1="152" y1="104" x2="152" y2="168"/><path d="M200 56v152a8 8 0 0 1-8 8H64a8 8 0 0 1-8-8V56"/><path d="M168 56V40a16 16 0 0 0-16-16h-48a16 16 0 0 0-16 16v16"/></svg>`,
+      refresh: `<svg width="14" height="14" viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="176 96 224 96 224 48"/><path d="M210.58 96A96 96 0 1 0 218.21 160"/></svg>`
+    };
+
+    function isLocked() {
+      return state.hasPin && !state.isUnlocked;
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function formatRupees(paise, opts = {}) {
+      const sign = opts.signed ? (paise < 0 ? "-" : "+") : (paise < 0 ? "-" : "");
+      const absPaise = Math.abs(paise);
+      const rupees = absPaise / 100;
+      const hasFraction = absPaise % 100 !== 0;
+      const formatted = new Intl.NumberFormat("en-IN", { minimumFractionDigits: hasFraction ? 2 : 0, maximumFractionDigits: 2 }).format(rupees);
+      return `${sign}₹${formatted}`;
+    }
+
+    function parseRupeesToPaise(raw, allowZero = false) {
+      const cleaned = String(raw || "").trim().replace(/,/g, "");
+      if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+      const num = Number(cleaned);
+      if (!Number.isFinite(num)) return null;
+      if (!allowZero && num <= 0) return null;
+      return Math.round(num * 100);
+    }
+
+    function computeAccountBalancePaise(acc) {
+      let net = 0;
+      for (const tx of state.transactions) {
+        if (tx.accountId !== acc.id) continue;
+        net += tx.direction === "incoming" ? tx.amountPaise : -tx.amountPaise;
+      }
+      return acc.startingBalancePaise + net;
+    }
+
+    function getVisibleAccounts() { return state.accounts.filter((a) => !a.deleted); }
+    function getActiveAccounts() { return state.accounts.filter((a) => !a.archived && !a.deleted); }
+    function computeTotalActiveBalancePaise() { return getActiveAccounts().reduce((s, a) => s + computeAccountBalancePaise(a), 0); }
+    function getCategoryById(id) { return state.categories.find((c) => c.id === id) || null; }
+    function getAccountById(id) { return state.accounts.find((a) => a.id === id) || null; }
+
+    function formatDateShort(iso) {
+      if (iso === TODAY) return "Today";
+      const [y, m, d] = iso.split("-").map(Number);
+      return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "UTC" });
+    }
+
+    function formatMonthTitle(ym) {
+      const [y, m] = ym.split("-").map(Number);
+      return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
+    }
+
+    function getSortedTransactions(list = state.transactions) {
+      return [...list].sort((a, b) => (a.date !== b.date ? b.date.localeCompare(a.date) : b.createdAt.localeCompare(a.createdAt)));
+    }
+
+    function getFilteredTransactions() {
+      const f = state.filters;
+      return getSortedTransactions().filter((tx) => {
+        if (f.fromDate && tx.date < f.fromDate) return false;
+        if (f.toDate && tx.date > f.toDate) return false;
+        if (f.typeKey === "expense" && tx.type !== "expense") return false;
+        if (f.typeKey === "deposit" && tx.type !== "deposit") return false;
+        if (f.typeKey === "transfer-outgoing" && !(tx.type === "transfer" && tx.direction === "outgoing")) return false;
+        if (f.typeKey === "transfer-incoming" && !(tx.type === "transfer" && tx.direction === "incoming")) return false;
+        if (f.categoryId !== "all" && (tx.type !== "expense" || tx.categoryId !== f.categoryId)) return false;
+        return true;
+      });
+    }
+
+    function showToast(message, tone = "success", durationMs = 2500) {
+      clearTimeout(state.statusToastTimer);
+      state.statusToast = message;
+      state.statusToastTone = tone;
+      state.statusToastTimer = setTimeout(() => {
+        state.statusToast = null;
+        render();
+      }, durationMs);
+    }
+
+    function getMasterCooldownRemainingSec() {
+      if (state.masterCooldownUntil <= Date.now()) return 0;
+      return Math.ceil((state.masterCooldownUntil - Date.now()) / 1000);
+    }
+
+    function ensureCooldownTicker() {
+      clearInterval(state.cooldownTimer);
+      if (getMasterCooldownRemainingSec() > 0) {
+        state.cooldownTimer = setInterval(() => {
+          if (getMasterCooldownRemainingSec() <= 0) {
+            clearInterval(state.cooldownTimer);
+            state.cooldownTimer = null;
+          }
+          render();
+        }, 500);
+      }
+    }
+
+    function renderProtoBar() {
+      return `
+        <div class="proto-bar">
+          <div class="proto-top">
+            <span class="proto-title">Prototype · Issues #2 &amp; #3</span>
+            <div class="proto-actions">
+              <button type="button" class="proto-btn" data-proto="theme">
+                ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
+                <span>${state.theme === "dark" ? "Light" : "Dark"}</span>
+              </button>
+              <button type="button" class="proto-btn" data-proto="reset">${ICONS.refresh} Reset Demo</button>
+            </div>
+          </div>
+          <div class="proto-actions">
+            <button type="button" class="proto-btn" aria-pressed="${state.hasPin && state.isUnlocked}" data-proto="pin-unlocked">PIN On (Unlocked)</button>
+            <button type="button" class="proto-btn" aria-pressed="${state.hasPin && !state.isUnlocked}" data-proto="pin-locked">PIN On (Locked)</button>
+            <button type="button" class="proto-btn" aria-pressed="${!state.hasPin}" data-proto="pin-off">PIN Off</button>
+            <button type="button" class="proto-btn" aria-pressed="${state.view === "manage"}" data-proto="view-manage">Manage</button>
+            <button type="button" class="proto-btn" aria-pressed="${state.view === "all"}" data-proto="view-all">All Tx</button>
+            <button type="button" class="proto-btn" aria-pressed="${state.view === "home"}" data-proto="view-home">Home</button>
+          </div>
+          <div class="proto-creds">
+            PIN: <code>${escapeHtml(state.pinCode)}</code> · Master Password: <code>${escapeHtml(state.masterPassword)}</code> · Try deleting <strong>Canara Pension</strong> (₹0) or <strong>Axis Old</strong> (₹2,500), then add a new <strong>Canara Pension</strong>!
+          </div>
+        </div>
+      `;
+    }
+
+    function renderTopBar(title, { showBack = false, backView = "home", rightHtml = "" } = {}) {
+      const lockBtn = state.hasPin
+        ? (state.isUnlocked
+            ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-lock-app">${ICONS.lock}<span>Lock</span></button>`
+            : `<button type="button" class="btn btn-primary btn-sm" id="btn-unlock-app">${ICONS.lock}<span>Unlock</span></button>`)
+        : "";
+      return `
+        <header class="android-topbar">
+          <div class="topbar-left">
+            ${showBack ? `<button type="button" class="icon-btn" id="btn-back" data-back="${backView}" aria-label="Go back">${ICONS.arrowLeft}</button>` : ""}
+            <h1 class="topbar-title">${escapeHtml(title)}</h1>
+          </div>
+          <div class="topbar-actions">
+            ${rightHtml}
+            ${lockBtn}
+          </div>
+        </header>
+      `;
+    }
+
+    function renderBanners() {
+      const toastHtml = state.statusToast ? `
+        <div class="banner ${state.statusToastTone === "error" ? "banner-error" : "banner-success"}" role="status">
+          <div class="banner-copy">${state.statusToastTone === "error" ? ICONS.warning : ICONS.check}<span>${escapeHtml(state.statusToast)}</span></div>
+          <div class="banner-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-close-toast">Close</button>
+          </div>
+        </div>` : "";
+      const saveHtml = state.saveBanner ? `
+        <div class="banner banner-success" role="status">
+          <div class="banner-copy">${ICONS.check}<span>${escapeHtml(state.saveBanner)}</span></div>
+          <div class="banner-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-dismiss-save">Dismiss</button>
+          </div>
+        </div>` : "";
+      return toastHtml + saveHtml;
+    }
+
+    function renderTxRow(tx, hideAccount = false) {
+      const acc = getAccountById(tx.accountId);
+      const isPositive = tx.direction === "incoming";
+      const signedPaise = isPositive ? tx.amountPaise : -tx.amountPaise;
+      let title = "Other";
+      let badgeHtml = "";
+      if (tx.type === "expense") {
+        const cat = tx.categoryId ? getCategoryById(tx.categoryId) : null;
+        title = cat ? cat.name : "Other";
+      } else if (tx.type === "deposit") {
+        title = "Cash Deposit";
+        badgeHtml = `<span class="pill pill-positive">Deposit</span>`;
+      } else {
+        title = isPositive ? "Transfer In" : "Transfer Out";
+        badgeHtml = `<span class="pill pill-neutral">${isPositive ? "Incoming" : "Outgoing"}</span>`;
+      }
+
+      let accountMetaHtml = "";
+      if (!hideAccount) {
+        if (!acc) {
+          accountMetaHtml = `<span class="tx-meta-account"><span>Unknown account</span></span>`;
+        } else if (acc.deleted) {
+          accountMetaHtml = `<span class="tx-meta-account"><span>${escapeHtml(acc.name)}</span><span class="pill pill-sm pill-danger">Deleted Acct</span></span>`;
+        } else {
+          accountMetaHtml = `<span class="tx-meta-account"><span>${escapeHtml(acc.name)}${acc.archived ? " (Archived)" : ""}</span></span>`;
+        }
+      }
+
+      const trailingParts = [];
+      if (tx.mode) trailingParts.push(escapeHtml(tx.mode));
+      if (tx.note) trailingParts.push(escapeHtml(tx.note));
+
+      const metaItems = [];
+      if (accountMetaHtml) metaItems.push(accountMetaHtml);
+      if (trailingParts.length > 0) metaItems.push(`<span>${trailingParts.join(" · ")}</span>`);
+
+      return `
+        <button type="button" class="tx-row-btn" data-edit-tx="${tx.id}">
+          <span class="tx-left">
+            <span class="tx-primary"><span>${escapeHtml(title)}</span>${badgeHtml}</span>
+            ${metaItems.length > 0 ? `<span class="tx-meta">${metaItems.join(`<span aria-hidden="true">·</span>`)}</span>` : ""}
+          </span>
+          <span class="tx-right">
+            <span class="tx-amount num ${isPositive ? "tx-amount-positive" : ""}">${formatRupees(signedPaise, { signed: true })}</span>
+            <span class="tx-date num">${formatDateShort(tx.date)}</span>
+          </span>
+        </button>
+      `;
+    }
+
+    function renderHomeView() {
+      const topBar = renderTopBar("Expenses", {
+        rightHtml: `<button type="button" class="btn btn-secondary btn-sm" id="btn-go-manage">${ICONS.sliders}<span>Manage</span></button>`
+      });
+
+      if (isLocked()) {
+        return `
+          ${topBar}
+          <div class="phone-scroll">
+            ${renderBanners()}
+            <section class="card lock-card" aria-label="Financial details hidden">
+              <div class="lock-badge">${ICONS.lockLg}</div>
+              <h2 class="lock-card-title">Financial details are hidden</h2>
+              <p class="lock-card-copy">Enter your PIN to view bank balances, monthly spending, and recent transactions.</p>
+              <div class="lock-card-actions">
+                <button type="button" class="btn btn-primary btn-block" id="btn-home-unlock">${ICONS.lock}<span>Unlock</span></button>
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      const activeAccounts = getActiveAccounts();
+      const totalPaise = computeTotalActiveBalancePaise();
+      const recent10 = getSortedTransactions().slice(0, 10);
+
+      if (activeAccounts.length === 0) {
+        return `
+          ${topBar}
+          <div class="phone-scroll">
+            ${renderBanners()}
+            <section class="card" aria-label="Welcome setup">
+              <div class="empty-box">
+                <p style="margin:0 0 10px;font-size:16px;color:var(--color-foreground);font-weight:600;">No bank accounts added yet</p>
+                <p style="margin:0 0 16px;">Add your first bank account and current balance to start tracking expenses.</p>
+                <button type="button" class="btn btn-primary" id="btn-first-account">+ Add Your First Bank Account</button>
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      return `
+        ${topBar}
+        <div class="phone-scroll">
+          ${renderBanners()}
+          <section class="card card-flush" aria-label="Total and Bank Account Balances">
+            <div class="card-header card-header-padded">
+              <div>
+                <div class="balance-label">Total Balance</div>
+                <div class="balance-hero num">${formatRupees(totalPaise)}</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-home-add-acc">+ Add / Edit</button>
+            </div>
+            <div class="account-rows">
+              ${activeAccounts.map((acc) => `
+                <button type="button" class="account-row-btn" data-open-bank="${acc.id}">
+                  <div>
+                    <div class="account-name">${escapeHtml(acc.name)}</div>
+                    <div class="account-sub">Available balance</div>
+                  </div>
+                  <span class="account-right">
+                    <span class="account-amount num">${formatRupees(computeAccountBalancePaise(acc))}</span>
+                    <span class="row-chevron">${ICONS.caretRight}</span>
+                  </span>
+                </button>
+              `).join("")}
+            </div>
+          </section>
+
+          <section class="card card-flush" aria-label="Last 10 Transactions">
+            <div class="card-header card-header-padded">
+              <div>
+                <h2 class="section-title">Last 10 Transactions</h2>
+                <p class="sub-caption">Deleted accounts show an inline Deleted Acct tag</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-show-all">Show All →</button>
+            </div>
+            ${recent10.length === 0
+              ? `<div style="padding:16px;"><div class="empty-box">No transactions yet. Tap Record below to add one.</div></div>`
+              : `<div class="tx-list">${recent10.map((tx) => renderTxRow(tx, false)).join("")}</div>`}
+          </section>
+        </div>
+      `;
+    }
+
+    function renderAllView() {
+      const topBar = renderTopBar("All Transactions", { showBack: true, backView: "home" });
+      if (isLocked()) {
+        return `
+          ${topBar}
+          <div class="phone-scroll">
+            ${renderBanners()}
+            <section class="card lock-card">
+              <div class="lock-badge">${ICONS.lockLg}</div>
+              <h2 class="lock-card-title">Transactions are hidden</h2>
+              <p class="lock-card-copy">Unlock with your PIN to view and edit full transaction history.</p>
+              <div class="lock-card-actions">
+                <button type="button" class="btn btn-primary btn-block" id="btn-home-unlock">${ICONS.lock}<span>Unlock</span></button>
+                <button type="button" class="btn btn-secondary btn-block" id="btn-locked-back">Back to Home</button>
+              </div>
+            </section>
+          </div>
+        `;
+      }
+
+      const filtered = getFilteredTransactions();
+      return `
+        ${topBar}
+        <div class="phone-scroll">
+          ${renderBanners()}
+          <section class="card" aria-label="Transaction filters">
+            <div class="row-between" style="margin-bottom:10px;">
+              <span class="sub-caption num" style="margin:0;">Showing ${filtered.length} of ${state.transactions.length} entries</span>
+              ${state.filters.typeKey !== "all" || state.filters.categoryId !== "all" ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-reset-flt">Clear</button>` : ""}
+            </div>
+            <div class="filter-grid">
+              <div>
+                <label class="field-label" for="flt-type">Type</label>
+                <select id="flt-type" class="select-input">
+                  <option value="all" ${state.filters.typeKey === "all" ? "selected" : ""}>All Types</option>
+                  <option value="expense" ${state.filters.typeKey === "expense" ? "selected" : ""}>Expense</option>
+                  <option value="deposit" ${state.filters.typeKey === "deposit" ? "selected" : ""}>Deposit</option>
+                  <option value="transfer-outgoing" ${state.filters.typeKey === "transfer-outgoing" ? "selected" : ""}>Transfer - Outgoing</option>
+                  <option value="transfer-incoming" ${state.filters.typeKey === "transfer-incoming" ? "selected" : ""}>Transfer - Incoming</button>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="flt-cat">Category</label>
+                <select id="flt-cat" class="select-input">
+                  <option value="all" ${state.filters.categoryId === "all" ? "selected" : ""}>All Categories</option>
+                  ${state.categories.map((c) => `<option value="${c.id}" ${state.filters.categoryId === c.id ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <section class="card card-flush" aria-label="Transaction history">
+            ${filtered.length === 0
+              ? `<div style="padding:16px;"><div class="empty-box">No transactions match these filters.</div></div>`
+              : `<div class="tx-list">${filtered.map((tx) => renderTxRow(tx, false)).join("")}</div>`}
+          </section>
+        </div>
+      `;
+    }
+
+    function renderRecordView() {
+      const topBar = renderTopBar("Record Entry");
+      const activeAccounts = getActiveAccounts();
+      const visibleCategories = state.categories.filter((c) => !c.hidden);
+      const rf = state.recordForm;
+      if (activeAccounts.length > 0 && !activeAccounts.some((a) => a.id === rf.accountId)) {
+        rf.accountId = activeAccounts[0].id;
+      }
+
+      return `
+        ${topBar}
+        <div class="phone-scroll">
+          ${renderBanners()}
+          ${activeAccounts.length === 0 ? `
+            <section class="card">
+              <div class="empty-box">
+                <p style="margin:0 0 10px;font-weight:600;color:var(--color-foreground);">Add a bank account first</p>
+                <p style="margin:0 0 16px;">You need at least one active bank account before recording an entry.</p>
+                <button type="button" class="btn btn-primary" id="btn-rec-add-acc">+ Add Bank Account</button>
+              </div>
+            </section>
+          ` : `
+            <form class="card form-stack" id="record-form" novalidate>
+              <div>
+                <span class="field-label">What kind of entry?</span>
+                <div class="segmented-3">
+                  <button type="button" class="seg-btn" aria-pressed="${rf.type === "expense"}" data-rec-type="expense">Expense</button>
+                  <button type="button" class="seg-btn" aria-pressed="${rf.type === "deposit"}" data-rec-type="deposit">Deposit</button>
+                  <button type="button" class="seg-btn" aria-pressed="${rf.type === "transfer"}" data-rec-type="transfer">Transfer</button>
+                </div>
+              </div>
+              <div>
+                <label class="field-label" for="rec-amount-input">Amount (Rupees)</label>
+                <div class="amount-box">
+                  <span class="amount-currency">₹</span>
+                  <input id="rec-amount-input" class="amount-input num" type="text" inputmode="decimal" placeholder="0" value="${escapeHtml(rf.amount)}" />
+                </div>
+                ${rf.error ? `<p class="field-error" role="alert">${escapeHtml(rf.error)}</p>` : ""}
+              </div>
+              <div>
+                <span class="field-label">Bank Account</span>
+                <div class="chip-wrap">
+                  ${activeAccounts.map((acc) => `
+                    <button type="button" class="chip-btn" aria-pressed="${rf.accountId === acc.id}" data-rec-acc="${acc.id}">
+                      <span>${escapeHtml(acc.name)}</span>
+                      ${!isLocked() ? `<span class="num" style="opacity:0.85;font-size:13px;">(${formatRupees(computeAccountBalancePaise(acc))})</span>` : ""}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              ${rf.type === "expense" ? `
+                <div>
+                  <span class="field-label">Category</span>
+                  <div class="chip-wrap">
+                    ${visibleCategories.map((c) => `
+                      <button type="button" class="chip-btn" aria-pressed="${rf.categoryId === c.id}" data-rec-cat="${c.id}">${escapeHtml(c.name)}</button>
+                    `).join("")}
+                  </div>
+                </div>
+              ` : ""}
+              <div>
+                <label class="field-label" for="rec-note-input">Note (optional)</label>
+                <input id="rec-note-input" class="text-input" type="text" placeholder="e.g. Pharmacy" value="${escapeHtml(rf.note)}" />
+              </div>
+              <button type="submit" class="btn btn-primary btn-block">${ICONS.check}<span>Save ${rf.type === "expense" ? "Expense" : rf.type === "deposit" ? "Deposit" : "Transfer"}</span></button>
+            </form>
+          `}
+        </div>
+      `;
+    }
+
+    function renderManageView() {
+      const topBar = renderTopBar("Manage & Settings", { showBack: true, backView: "home" });
+      const visibleAccounts = getVisibleAccounts();
+
+      const clearCardHtml = `
+        <section id="sec-clear-data" class="card card-danger form-stack" aria-label="Clear All Data">
+          <div class="danger-header">
+            <span class="danger-badge" aria-hidden="true">${ICONS.warning}</span>
+            <div class="danger-copy">
+              <div class="danger-title-row">
+                <h2 class="section-title section-title-danger">Clear All Data</h2>
+                <span class="pill pill-sm pill-danger">Danger Zone</span>
+              </div>
+              <p class="sub-caption" style="margin-top:4px;">
+                Permanently erase all accounts, transactions, categories, settings, and PIN lock from this device.
+              </p>
+            </div>
+          </div>
+          <button type="button" class="btn btn-danger-fill btn-block" id="btn-open-clear-data">
+            ${ICONS.trash}
+            <span>Clear All Data</span>
+          </button>
+        </section>
+      `;
+
+      return `
+        ${topBar}
+        <div class="phone-scroll">
+          ${renderBanners()}
+
+          <section class="card" aria-label="Appearance">
+            <div class="row-between">
+              <div>
+                <h2 class="section-title">Appearance</h2>
+                <p class="sub-caption">Switch between Light and Dark theme</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-theme">
+                ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
+                <span>${state.theme === "dark" ? "Dark On" : "Light On"}</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="card form-stack" aria-label="PIN Lock">
+            <div class="row-between">
+              <div>
+                <div class="row-gap-8">
+                  <h2 class="section-title">PIN Lock</h2>
+                  <span class="pill ${state.hasPin ? "pill-positive" : "pill-neutral"}">${state.hasPin ? "Enabled" : "Off"}</span>
+                </div>
+                <p class="sub-caption">
+                  ${state.hasPin ? "Master Password is required to clear all data." : "No Master Password set; Clear All Data only requires typing Delete."}
+                </p>
+              </div>
+              <span style="color:${state.hasPin ? "var(--color-secondary-ink)" : "var(--color-muted-foreground)"};">${ICONS.shield}</span>
+            </div>
+          </section>
+
+          ${isLocked() ? `
+            <section class="card lock-card" aria-label="Accounts locked">
+              <div class="lock-badge">${ICONS.lockLg}</div>
+              <h2 class="lock-card-title">Accounts &amp; exports are hidden</h2>
+              <p class="lock-card-copy">Unlock with your PIN to manage bank accounts, categories, CSV exports, and backups.</p>
+              <div class="lock-card-actions">
+                <button type="button" class="btn btn-primary btn-block" id="btn-home-unlock">${ICONS.lock}<span>Unlock</span></button>
+              </div>
+            </section>
+          ` : `
+            <section id="sec-accounts" class="card form-stack" aria-label="Bank Accounts">
+              <div>
+                <h2 class="section-title">Bank Accounts</h2>
+                <p class="sub-caption">Archive old accounts, then delete them to tidy this list while keeping past entries intact.</p>
+              </div>
+
+              <form id="add-account-form" class="inline-editor" novalidate>
+                <div style="font-size:14px;font-weight:600;">Add New Bank Account</div>
+                <div class="filter-grid">
+                  <div>
+                    <label class="field-label" for="new-acc-name">Account Name</label>
+                    <input id="new-acc-name" class="text-input" type="text" placeholder="e.g. Canara Pension" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="new-acc-bal">Current Balance (₹)</label>
+                    <input id="new-acc-bal" class="text-input num" type="text" inputmode="decimal" placeholder="0" />
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">+ Add Bank Account</button>
+              </form>
+
+              <div>
+                ${visibleAccounts.length === 0 ? `<div class="empty-box">No bank accounts yet.</div>` : visibleAccounts.map((acc) => {
+                  const bal = computeAccountBalancePaise(acc);
+                  return `
+                    <div class="manage-item">
+                      <div class="row-between">
+                        <div>
+                          <div class="row-gap-8">
+                            <span class="account-name">${escapeHtml(acc.name)}</span>
+                            <span class="pill ${acc.archived ? "pill-neutral" : "pill-positive"}">${acc.archived ? "Archived" : "Active"}</span>
+                          </div>
+                          <div class="account-sub num">Balance: ${formatRupees(bal)}</div>
+                        </div>
+                      </div>
+                      <div class="row-gap-8">
+                        <button type="button" class="btn btn-secondary btn-sm" data-toggle-archive="${acc.id}">
+                          ${acc.archived ? "Unarchive" : "Archive"}
+                        </button>
+                        ${acc.archived ? `
+                          <button type="button" class="btn btn-danger-outline btn-sm" data-delete-account="${acc.id}">
+                            Delete
+                          </button>
+                        ` : ""}
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>
+            </section>
+
+            <section id="sec-export" class="card form-stack" aria-label="Export">
+              <div>
+                <h2 class="section-title">Spreadsheet Export (.csv)</h2>
+                <p class="sub-caption num">${state.transactions.length} transactions · ${visibleAccounts.length} accounts</p>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-demo-csv">Export All (.csv)</button>
+            </section>
+
+            <section id="sec-backup" class="card form-stack" aria-label="Backup and Restore">
+              <div>
+                <h2 class="section-title">Backup &amp; Restore (.json)</h2>
+                <p class="sub-caption">Save a complete backup file on this phone or restore from a saved JSON file.</p>
+              </div>
+              <div class="filter-grid">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-demo-backup">Download Backup</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-demo-restore">Restore Backup</button>
+              </div>
+            </section>
+          `}
+
+          ${clearCardHtml}
+          <p class="app-version num">Version ${APP_VERSION}</p>
+        </div>
+      `;
+    }
+
+    function renderDeleteAccountModal() {
+      const acc = state.deleteAccountModalId ? getAccountById(state.deleteAccountModalId) : null;
+      if (!acc || acc.deleted) return "";
+      const bal = computeAccountBalancePaise(acc);
+      return `
+        <div class="overlay-backdrop" role="dialog" aria-modal="true" aria-label="Delete Archived Account?">
+          <div class="dialog-panel">
+            <h2 class="section-title" style="margin:0 0 14px;">Delete Archived Account?</h2>
+            ${bal !== 0 ? `
+              <div class="banner banner-warning" style="margin-bottom:14px;">
+                <div class="banner-copy">
+                  ${ICONS.warning}
+                  <span><strong>${escapeHtml(acc.name)}</strong> still has <strong class="num">${formatRupees(bal)}</strong> remaining.</span>
+                </div>
+              </div>
+            ` : ""}
+            <p style="margin:0 0 16px;color:var(--color-muted-foreground);font-size:14px;">
+              Remove <strong style="color:var(--color-foreground);">${escapeHtml(acc.name)}</strong> from Manage &amp; Settings? Its historical transactions stay intact and will show a <strong>Deleted Acct</strong> tag.
+            </p>
+            <div class="row-between">
+              <button type="button" class="btn btn-secondary" id="btn-cancel-del-acc">Cancel</button>
+              <button type="button" class="btn btn-danger-fill" id="btn-confirm-del-acc">Delete Account</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderClearDataModal() {
+      const modal = state.clearDataModal;
+      if (!modal) return "";
+      const visibleAccounts = getVisibleAccounts();
+      const cooldownSec = getMasterCooldownRemainingSec();
+      const inCooldown = state.hasPin && cooldownSec > 0;
+      const deleteMatched = modal.confirmText.trim().toLowerCase() === "delete";
+      const passwordReady = !state.hasPin || modal.masterInput.length > 0;
+      const canConfirm = deleteMatched && passwordReady && !inCooldown;
+
+      return `
+        <div class="overlay-backdrop" role="dialog" aria-modal="true" aria-label="Clear All Data?">
+          <div class="dialog-panel">
+            <h2 class="section-title section-title-danger" style="margin:0 0 12px;">Clear All App Data?</h2>
+
+            ${!isLocked() ? `
+              <div class="card" style="background:var(--color-background);margin-bottom:14px;padding:12px 14px;">
+                <div class="num" style="font-size:15px;font-weight:600;">
+                  ${visibleAccounts.length} Accounts · ${state.transactions.length} Entries
+                </div>
+              </div>
+            ` : ""}
+
+            <div class="banner banner-error" style="margin-bottom:14px;">
+              <div class="banner-copy">
+                ${ICONS.warning}
+                <span>This permanently erases all accounts, transactions, categories, settings, and PIN lock. This cannot be undone.</span>
+              </div>
+            </div>
+
+            <form id="clear-data-form" class="form-stack" novalidate>
+              ${state.hasPin ? `
+                <div>
+                  <label class="field-label" for="clear-master-input">Master Password</label>
+                  <div class="input-with-toggle">
+                    <input
+                      id="clear-master-input"
+                      class="text-input"
+                      type="${modal.showMaster ? "text" : "password"}"
+                      autocomplete="off"
+                      placeholder="Enter Master Password"
+                      value="${escapeHtml(modal.masterInput)}"
+                      ${inCooldown ? "disabled" : ""}
+                    />
+                    <button type="button" class="input-eye-btn" id="btn-toggle-clear-eye" aria-label="${modal.showMaster ? "Hide Master Password" : "Show Master Password"}">
+                      ${modal.showMaster ? ICONS.eyeSlash : ICONS.eye}
+                    </button>
+                  </div>
+                </div>
+              ` : ""}
+
+              <div>
+                <label class="field-label" for="clear-confirm-text">Type &ldquo;Delete&rdquo; to confirm</label>
+                <input
+                  id="clear-confirm-text"
+                  class="text-input"
+                  type="text"
+                  autocomplete="off"
+                  placeholder="Delete"
+                  value="${escapeHtml(modal.confirmText)}"
+                />
+              </div>
+
+              ${inCooldown ? `
+                <p class="field-error" role="alert" style="margin-top:-6px;">
+                  Too many wrong attempts. Wait ${cooldownSec} seconds and try again.
+                </p>
+              ` : modal.error ? `
+                <p class="field-error" role="alert" style="margin-top:-6px;">
+                  ${escapeHtml(modal.error)}
+                </p>
+              ` : ""}
+
+              <div class="row-between">
+                <button type="button" class="btn btn-secondary" id="btn-cancel-clear-data">Cancel</button>
+                <button type="submit" class="btn btn-danger-fill" id="btn-confirm-clear-data" ${canConfirm ? "" : "disabled"}>
+                  Clear All Data
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderEditTxModal() {
+      if (!state.editingTxId || isLocked()) return "";
+      const tx = state.transactions.find((t) => t.id === state.editingTxId);
+      if (!tx) return "";
+      const txAccounts = state.accounts.filter((a) => (!a.archived && !a.deleted) || a.id === tx.accountId);
+      const txCategories = state.categories.filter((c) => !c.hidden || c.id === tx.categoryId);
+
+      return `
+        <div class="overlay-backdrop" role="dialog" aria-modal="true" aria-label="Edit Transaction">
+          <div class="dialog-panel">
+            <h2 class="section-title" style="margin:0 0 14px;">Edit Transaction</h2>
+            <form id="edit-tx-form" class="form-stack" novalidate>
+              <div>
+                <label class="field-label" for="edit-tx-amount">Amount (₹)</label>
+                <input id="edit-tx-amount" class="text-input num" type="text" inputmode="decimal" value="${(tx.amountPaise / 100).toFixed(tx.amountPaise % 100 === 0 ? 0 : 2)}" />
+              </div>
+              <div>
+                <label class="field-label" for="edit-tx-account">Bank Account</label>
+                <select id="edit-tx-account" class="select-input">
+                  ${txAccounts.map((a) => `
+                    <option value="${a.id}" ${a.id === tx.accountId ? "selected" : ""}>
+                      ${escapeHtml(a.name)}${a.deleted ? " (Deleted)" : a.archived ? " (Archived)" : ""}
+                    </option>
+                  `).join("")}
+                </select>
+              </div>
+              ${tx.type === "expense" ? `
+                <div>
+                  <label class="field-label" for="edit-tx-cat">Category</label>
+                  <select id="edit-tx-cat" class="select-input">
+                    ${txCategories.map((c) => `<option value="${c.id}" ${c.id === tx.categoryId ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ""}
+              <div>
+                <label class="field-label" for="edit-tx-note">Note</label>
+                <input id="edit-tx-note" class="text-input" type="text" value="${escapeHtml(tx.note)}" />
+              </div>
+              <div class="row-between">
+                <button type="button" class="btn btn-danger-outline btn-sm" id="btn-del-tx">Delete</button>
+                <div class="row-gap-8">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-edit">Cancel</button>
+                  <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPinModal() {
+      if (!state.pinModal) return "";
+      return `
+        <div class="overlay-backdrop" role="dialog" aria-modal="true" aria-label="Unlock Financial Details">
+          <div class="dialog-panel">
+            <h2 class="section-title" style="margin:0 0 12px;">Unlock Financial Details</h2>
+            <form id="unlock-pin-form" class="form-stack" novalidate>
+              <div>
+                <label class="field-label" for="unlock-pin-input">Enter 4–6 digit PIN</label>
+                <input id="unlock-pin-input" class="text-input num pin-input" type="password" inputmode="numeric" maxlength="6" placeholder="••••" />
+                ${state.pinModal.error ? `<p class="field-error" role="alert">${escapeHtml(state.pinModal.error)}</p>` : ""}
+              </div>
+              <div class="row-between">
+                <button type="button" class="btn btn-secondary" id="btn-cancel-pin">Cancel</button>
+                <button type="submit" class="btn btn-primary">Unlock</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBottomNav() {
+      return `
+        <nav class="android-bottom-nav" aria-label="Primary">
+          <button type="button" class="android-nav-btn" aria-current="${state.view === "home" ? "page" : "false"}" data-nav="home">
+            <span class="nav-icon-pill">${ICONS.house}</span>
+            <span>Home</span>
+          </button>
+          <button type="button" class="android-nav-btn" aria-current="${state.view === "record" ? "page" : "false"}" data-nav="record">
+            <span class="nav-icon-pill">${ICONS.plusCircle}</span>
+            <span>Record</span>
+          </button>
+        </nav>
+      `;
+    }
+
+    function render() {
+      document.documentElement.setAttribute("data-theme", state.theme);
+      let viewHtml = "";
+      if (state.view === "home") viewHtml = renderHomeView();
+      else if (state.view === "all") viewHtml = renderAllView();
+      else if (state.view === "record") viewHtml = renderRecordView();
+      else viewHtml = renderManageView();
+
+      const activeId = document.activeElement?.id || null;
+      const selStart = typeof document.activeElement?.selectionStart === "number" ? document.activeElement.selectionStart : null;
+
+      document.getElementById("app").innerHTML = `
+        <div class="proto-shell">
+          ${renderProtoBar()}
+          <div class="phone-frame">
+            ${viewHtml}
+            ${renderBottomNav()}
+            ${renderDeleteAccountModal()}
+            ${renderClearDataModal()}
+            ${renderEditTxModal()}
+            ${renderPinModal()}
+          </div>
+        </div>
+      `;
+
+      if (activeId) {
+        const restored = document.getElementById(activeId);
+        if (restored && typeof restored.focus === "function") {
+          restored.focus();
+          if (selStart !== null && typeof restored.setSelectionRange === "function") {
+            try { restored.setSelectionRange(selStart, selStart); } catch {}
+          }
+        }
+      }
+    }
+
+    document.addEventListener("click", (e) => {
+      const proto = e.target.closest("[data-proto]");
+      if (proto) {
+        const action = proto.dataset.proto;
+        if (action === "theme") state.theme = state.theme === "dark" ? "light" : "dark";
+        else if (action === "reset") {
+          clearTimeout(state.statusToastTimer);
+          clearInterval(state.cooldownTimer);
+          state = createInitialState();
+        } else if (action === "pin-unlocked") {
+          state.hasPin = true;
+          state.isUnlocked = true;
+        } else if (action === "pin-locked") {
+          state.hasPin = true;
+          state.isUnlocked = false;
+          state.editingTxId = null;
+          state.deleteAccountModalId = null;
+          if (state.view === "all") state.view = "home";
+        } else if (action === "pin-off") {
+          state.hasPin = false;
+          state.isUnlocked = false;
+        } else if (action === "view-manage") state.view = "manage";
+        else if (action === "view-all") state.view = "all";
+        else if (action === "view-home") state.view = "home";
+        render();
+        return;
+      }
+
+      const nav = e.target.closest("[data-nav]");
+      if (nav) {
+        state.view = nav.dataset.nav;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-back")) {
+        state.view = e.target.closest("#btn-back").dataset.back || "home";
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-go-manage") || e.target.closest("#btn-home-add-acc") || e.target.closest("#btn-first-account") || e.target.closest("#btn-rec-add-acc")) {
+        state.view = "manage";
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-show-all")) {
+        state.view = "all";
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-toggle-theme")) {
+        state.theme = state.theme === "dark" ? "light" : "dark";
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-lock-app")) {
+        state.isUnlocked = false;
+        state.editingTxId = null;
+        state.deleteAccountModalId = null;
+        if (state.view === "all") state.view = "home";
+        showToast("Locked.");
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-unlock-app") || e.target.closest("#btn-home-unlock")) {
+        state.pinModal = { error: "" };
+        render();
+        document.getElementById("unlock-pin-input")?.focus();
+        return;
+      }
+
+      if (e.target.closest("#btn-cancel-pin")) {
+        state.pinModal = null;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-locked-back")) {
+        state.view = "home";
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-close-toast")) {
+        state.statusToast = null;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-dismiss-save")) {
+        state.saveBanner = null;
+        render();
+        return;
+      }
+
+      const archiveBtn = e.target.closest("[data-toggle-archive]");
+      if (archiveBtn) {
+        const acc = getAccountById(archiveBtn.dataset.toggleArchive);
+        if (acc) {
+          acc.archived = !acc.archived;
+          showToast(`${acc.name} ${acc.archived ? "archived" : "restored to active"}.`);
+          render();
+        }
+        return;
+      }
+
+      const delAccBtn = e.target.closest("[data-delete-account]");
+      if (delAccBtn) {
+        state.deleteAccountModalId = delAccBtn.dataset.deleteAccount;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-cancel-del-acc")) {
+        state.deleteAccountModalId = null;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-confirm-del-acc")) {
+        const acc = getAccountById(state.deleteAccountModalId);
+        if (acc) {
+          acc.archived = true;
+          acc.deleted = true;
+          acc.deletedAt = new Date().toISOString();
+          if (state.lastUsedAccountId === acc.id) state.lastUsedAccountId = null;
+          state.deleteAccountModalId = null;
+          showToast(`Deleted ${acc.name}. Historical transactions remain intact.`);
+          render();
+        }
+        return;
+      }
+
+      if (e.target.closest("#btn-open-clear-data")) {
+        state.clearDataModal = { masterInput: "", showMaster: false, confirmText: "", error: "" };
+        ensureCooldownTicker();
+        render();
+        setTimeout(() => {
+          document.getElementById(state.hasPin ? "clear-master-input" : "clear-confirm-text")?.focus();
+        }, 0);
+        return;
+      }
+
+      if (e.target.closest("#btn-cancel-clear-data")) {
+        state.clearDataModal = null;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-toggle-clear-eye") && state.clearDataModal) {
+        state.clearDataModal.showMaster = !state.clearDataModal.showMaster;
+        render();
+        return;
+      }
+
+      const editTxBtn = e.target.closest("[data-edit-tx]");
+      if (editTxBtn) {
+        state.editingTxId = editTxBtn.dataset.editTx;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-cancel-edit")) {
+        state.editingTxId = null;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-del-tx")) {
+        state.transactions = state.transactions.filter((t) => t.id !== state.editingTxId);
+        state.editingTxId = null;
+        showToast("Transaction deleted and balances updated.");
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-demo-csv")) {
+        const activeOrArchived = getVisibleAccounts().length;
+        showToast(`Exported ${state.transactions.length} transactions & ${activeOrArchived} active/archived balances (deleted accounts excluded from balances CSV).`);
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-demo-backup")) {
+        showToast(`Downloaded backup (${state.accounts.length} account records including deleted snapshots, ${state.transactions.length} entries).`);
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-demo-restore")) {
+        showToast("Restore Backup works identically with schemaVersion 1.");
+        render();
+        return;
+      }
+
+      const recTypeBtn = e.target.closest("[data-rec-type]");
+      if (recTypeBtn) {
+        state.recordForm.type = recTypeBtn.dataset.recType;
+        state.recordForm.error = "";
+        render();
+        return;
+      }
+      const recAccBtn = e.target.closest("[data-rec-acc]");
+      if (recAccBtn) {
+        state.recordForm.accountId = recAccBtn.dataset.recAcc;
+        render();
+        return;
+      }
+      const recCatBtn = e.target.closest("[data-rec-cat]");
+      if (recCatBtn) {
+        state.recordForm.categoryId = recCatBtn.dataset.recCat;
+        render();
+        return;
+      }
+
+      if (e.target.closest("#btn-reset-flt")) {
+        state.filters = { fromDate: "", toDate: "", typeKey: "all", categoryId: "all" };
+        render();
+      }
+    });
+
+    document.addEventListener("input", (e) => {
+      if (e.target.id === "clear-master-input" && state.clearDataModal) {
+        state.clearDataModal.masterInput = e.target.value;
+        state.clearDataModal.error = "";
+        const btn = document.getElementById("btn-confirm-clear-data");
+        if (btn) {
+          const ok = state.clearDataModal.confirmText.trim().toLowerCase() === "delete" && e.target.value.length > 0 && getMasterCooldownRemainingSec() === 0;
+          btn.disabled = !ok;
+        }
+      } else if (e.target.id === "clear-confirm-text" && state.clearDataModal) {
+        state.clearDataModal.confirmText = e.target.value;
+        state.clearDataModal.error = "";
+        const btn = document.getElementById("btn-confirm-clear-data");
+        if (btn) {
+          const ok = e.target.value.trim().toLowerCase() === "delete" && (!state.hasPin || state.clearDataModal.masterInput.length > 0) && getMasterCooldownRemainingSec() === 0;
+          btn.disabled = !ok;
+        }
+      } else if (e.target.id === "rec-amount-input") {
+        state.recordForm.amount = e.target.value;
+        state.recordForm.error = "";
+      } else if (e.target.id === "rec-note-input") {
+        state.recordForm.note = e.target.value;
+      }
+    });
+
+    document.addEventListener("change", (e) => {
+      if (e.target.id === "flt-type") {
+        state.filters.typeKey = e.target.value;
+        render();
+      } else if (e.target.id === "flt-cat") {
+        state.filters.categoryId = e.target.value;
+        render();
+      }
+    });
+
+    document.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (e.target.id === "add-account-form") {
+        const nameEl = document.getElementById("new-acc-name");
+        const balEl = document.getElementById("new-acc-bal");
+        const name = nameEl.value.trim();
+        const paise = parseRupeesToPaise(balEl.value.trim() || "0", true);
+        if (!name || paise === null) {
+          showToast("Enter a valid account name and balance.", "error");
+          render();
+          return;
+        }
+        const id = "acc-" + Date.now();
+        state.accounts.push({ id, name, startingBalancePaise: paise, createdAt: new Date().toISOString(), archived: false, deleted: false });
+        state.lastUsedAccountId = id;
+        showToast(`Added ${name} with balance ${formatRupees(paise)}.`);
+        render();
+        return;
+      }
+
+      if (e.target.id === "clear-data-form" && state.clearDataModal) {
+        const modal = state.clearDataModal;
+        if (modal.confirmText.trim().toLowerCase() !== "delete") return;
+        if (state.hasPin) {
+          if (getMasterCooldownRemainingSec() > 0) return;
+          if (modal.masterInput !== state.masterPassword) {
+            state.failedMasterAttempts += 1;
+            modal.masterInput = "";
+            if (state.failedMasterAttempts >= 5) {
+              state.masterCooldownUntil = Date.now() + 30000;
+              modal.error = "Too many wrong attempts. Wait 30 seconds and try again.";
+              ensureCooldownTicker();
+            } else {
+              modal.error = "Incorrect Master Password. Please try again.";
+            }
+            render();
+            setTimeout(() => document.getElementById("clear-master-input")?.focus(), 0);
+            return;
+          }
+        }
+        // Wipe everything atomically back to fresh install
+        clearInterval(state.cooldownTimer);
+        state.accounts = [];
+        state.transactions = [];
+        state.categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
+        state.theme = "light";
+        state.hasPin = false;
+        state.isUnlocked = false;
+        state.failedPinAttempts = 0;
+        state.pinCooldownUntil = 0;
+        state.failedMasterAttempts = 0;
+        state.masterCooldownUntil = 0;
+        state.lastUsedAccountId = null;
+        state.selectedBankId = null;
+        state.filters = { fromDate: "", toDate: "", typeKey: "all", categoryId: "all" };
+        state.clearDataModal = null;
+        state.view = "home";
+        showToast("All app data cleared. Starting fresh.");
+        render();
+        return;
+      }
+
+      if (e.target.id === "edit-tx-form" && state.editingTxId) {
+        const tx = state.transactions.find((t) => t.id === state.editingTxId);
+        const paise = parseRupeesToPaise(document.getElementById("edit-tx-amount").value, false);
+        if (!tx || paise === null) return;
+        tx.amountPaise = paise;
+        tx.accountId = document.getElementById("edit-tx-account").value;
+        if (tx.type === "expense") tx.categoryId = document.getElementById("edit-tx-cat").value;
+        tx.note = document.getElementById("edit-tx-note").value.trim();
+        state.editingTxId = null;
+        showToast("Updated entry and recalculated bank balances.");
+        render();
+        return;
+      }
+
+      if (e.target.id === "record-form") {
+        const rf = state.recordForm;
+        const paise = parseRupeesToPaise(rf.amount, false);
+        if (paise === null) {
+          rf.error = "Please enter an amount greater than ₹0.";
+          render();
+          return;
+        }
+        const acc = getAccountById(rf.accountId);
+        state.transactions.unshift({
+          id: "tx-" + Date.now(),
+          type: rf.type,
+          direction: rf.type === "deposit" ? "incoming" : "outgoing",
+          amountPaise: paise,
+          accountId: rf.accountId,
+          categoryId: rf.type === "expense" ? rf.categoryId : null,
+          mode: "GPay",
+          date: rf.date,
+          note: rf.note.trim(),
+          createdAt: new Date().toISOString()
+        });
+        rf.amount = "";
+        rf.note = "";
+        rf.error = "";
+        state.saveBanner = `Saved (${formatRupees(paise)}) to ${acc ? acc.name : "account"}.`;
+        if (!isLocked()) state.view = "home";
+        render();
+        return;
+      }
+
+      if (e.target.id === "unlock-pin-form" && state.pinModal) {
+        const val = document.getElementById("unlock-pin-input").value;
+        if (val !== state.pinCode) {
+          state.pinModal.error = "Incorrect PIN. Please try again.";
+          render();
+          return;
+        }
+        state.isUnlocked = true;
+        state.pinModal = null;
+        render();
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (state.deleteAccountModalId) { state.deleteAccountModalId = null; render(); }
+        else if (state.clearDataModal) { state.clearDataModal = null; render(); }
+        else if (state.editingTxId) { state.editingTxId = null; render(); }
+        else if (state.pinModal) { state.pinModal = null; render(); }
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>

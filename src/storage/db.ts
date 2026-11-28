@@ -6,6 +6,7 @@ import {
   type BackupPayload,
   type BankAccount,
   type Category,
+  type DataEpochRecord,
   type SecurityRecord,
   type SecurityThrottleRecord,
   type Transaction,
@@ -17,8 +18,17 @@ const DB_VERSION = 2;
 const SETTINGS_KEY = 'app' as const;
 const SECURITY_KEY = 'lock' as const;
 const SECURITY_THROTTLE_KEY = 'throttle' as const;
+const DATA_EPOCH_KEY = 'data-epoch' as const;
+const INITIAL_DATA_EPOCH = 'initial' as const;
 const MAX_FAILED_AUTH_ATTEMPTS = 5;
 const AUTH_COOLDOWN_MS = 30_000;
+
+export class StaleDataError extends Error {
+  constructor(message: string = 'App data was reset or replaced in another tab.') {
+    super(message);
+    this.name = 'StaleDataError';
+  }
+}
 
 export interface SettingsRecord extends AppSettings {
   key: typeof SETTINGS_KEY;
@@ -46,8 +56,8 @@ export interface MomExpenseDbSchema extends DBSchema {
     value: SettingsRecord;
   };
   security: {
-    key: typeof SECURITY_KEY | typeof SECURITY_THROTTLE_KEY;
-    value: SecurityRecord | SecurityThrottleRecord;
+    key: typeof SECURITY_KEY | typeof SECURITY_THROTTLE_KEY | typeof DATA_EPOCH_KEY;
+    value: SecurityRecord | SecurityThrottleRecord | DataEpochRecord;
   };
 }
 
@@ -56,6 +66,35 @@ export interface AppDbState {
   categories: Category[];
   transactions: Transaction[];
   settings: AppSettings;
+  dataEpoch: string;
+}
+
+type SecurityStoreValue = SecurityRecord | SecurityThrottleRecord | DataEpochRecord;
+
+function createEpochToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `epoch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isDataEpochRecord(record: SecurityStoreValue | undefined): record is DataEpochRecord {
+  return Boolean(record && record.key === DATA_EPOCH_KEY && typeof record.epoch === 'string');
+}
+
+function readEpochFromRecord(record: SecurityStoreValue | undefined): string {
+  return isDataEpochRecord(record) ? record.epoch : INITIAL_DATA_EPOCH;
+}
+
+async function assertExpectedEpoch(
+  securityStore: { get: (key: typeof DATA_EPOCH_KEY) => Promise<SecurityStoreValue | undefined> },
+  expectedEpoch?: string
+): Promise<void> {
+  if (expectedEpoch === undefined) return;
+  const currentEpoch = readEpochFromRecord(await securityStore.get(DATA_EPOCH_KEY));
+  if (currentEpoch !== expectedEpoch) {
+    throw new StaleDataError();
+  }
 }
 
 function cloneDefaultSettings(): AppSettings {
@@ -144,17 +183,29 @@ export async function openAppDb(
 }
 
 /**
+ * Loads the persisted dataset epoch token used to reject writes from stale tabs.
+ */
+export async function loadDataEpoch(db: IDBPDatabase<MomExpenseDbSchema>): Promise<string> {
+  const record = await db.get('security', DATA_EPOCH_KEY);
+  return readEpochFromRecord(record);
+}
+
+/**
  * Loads all persisted state, seeding default categories and settings on first launch.
  */
 export async function loadAppState(
   db: IDBPDatabase<MomExpenseDbSchema>
 ): Promise<AppDbState> {
-  const tx = db.transaction(['accounts', 'categories', 'transactions', 'settings'], 'readwrite');
-  const [accounts, rawCategories, transactions, rawSettings] = await Promise.all([
+  const tx = db.transaction(
+    ['accounts', 'categories', 'transactions', 'settings', 'security'],
+    'readwrite'
+  );
+  const [accounts, rawCategories, transactions, rawSettings, rawEpoch] = await Promise.all([
     tx.objectStore('accounts').getAll(),
     tx.objectStore('categories').getAll(),
     tx.objectStore('transactions').getAll(),
     tx.objectStore('settings').get(SETTINGS_KEY),
+    tx.objectStore('security').get(DATA_EPOCH_KEY),
   ]);
 
   let categories = rawCategories;
@@ -176,6 +227,7 @@ export async function loadAppState(
     categories: sortCategories(categories),
     transactions: sortTransactions(transactions),
     settings,
+    dataEpoch: readEpochFromRecord(rawEpoch),
   };
 }
 
@@ -184,10 +236,19 @@ export async function loadAppState(
  */
 export async function createTransactionAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  record: Transaction
+  record: Transaction,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  const tx = db.transaction(['transactions', 'settings'], 'readwrite');
+  const tx = db.transaction(['transactions', 'settings', 'accounts', 'security'], 'readwrite');
   const settingsStore = tx.objectStore('settings');
+
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+  if (expectedEpoch !== undefined) {
+    const targetAccount = await tx.objectStore('accounts').get(record.accountId);
+    if (!targetAccount || targetAccount.deleted) {
+      throw new StaleDataError();
+    }
+  }
 
   await tx.objectStore('transactions').put(record);
   const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
@@ -207,12 +268,25 @@ export async function createTransactionAtomic(
  */
 export async function updateTransactionAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  record: Transaction
+  record: Transaction,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  const tx = db.transaction(['transactions', 'settings'], 'readwrite');
+  const tx = db.transaction(['transactions', 'settings', 'accounts', 'security'], 'readwrite');
+  const txStore = tx.objectStore('transactions');
   const settingsStore = tx.objectStore('settings');
 
-  await tx.objectStore('transactions').put(record);
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+  if (expectedEpoch !== undefined) {
+    const [existingTx, targetAccount] = await Promise.all([
+      txStore.get(record.id),
+      tx.objectStore('accounts').get(record.accountId),
+    ]);
+    if (!existingTx || !targetAccount) {
+      throw new StaleDataError();
+    }
+  }
+
+  await txStore.put(record);
   const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
   const nextSettings: AppSettings = {
     ...current,
@@ -229,11 +303,14 @@ export async function updateTransactionAtomic(
  */
 export async function deleteTransactionAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  txId: string
+  txId: string,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  const tx = db.transaction(['transactions', 'settings'], 'readwrite');
+  const tx = db.transaction(['transactions', 'settings', 'security'], 'readwrite');
   const txStore = tx.objectStore('transactions');
   const settingsStore = tx.objectStore('settings');
+
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
 
   const existing = await txStore.get(txId);
   const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
@@ -260,23 +337,65 @@ export async function deleteTransactionAtomic(
 export async function saveAccount(
   db: IDBPDatabase<MomExpenseDbSchema>,
   account: BankAccount,
-  updateLastUsed: boolean = false
+  updateLastUsed: boolean = false,
+  expectedEpoch?: string
 ): Promise<void> {
-  if (!updateLastUsed) {
-    await db.put('accounts', account);
-    return;
+  const tx = db.transaction(['accounts', 'settings', 'security'], 'readwrite');
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+  await tx.objectStore('accounts').put(account);
+  if (updateLastUsed) {
+    const settingsStore = tx.objectStore('settings');
+    const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
+    const nextSettings: AppSettings = {
+      ...current,
+      lastUsedAccountId: account.id,
+    };
+    await settingsStore.put(toSettingsRecord(nextSettings));
+  }
+  await tx.done;
+}
+
+/**
+ * Soft-deletes a bank account (marking `archived: true` and `deleted: true`) while preserving
+ * all historical transactions, and clears `lastUsedAccountId` if it referenced the deleted account.
+ */
+export async function softDeleteAccountAtomic(
+  db: IDBPDatabase<MomExpenseDbSchema>,
+  accountId: string,
+  deletedAtIso: string,
+  expectedEpoch?: string
+): Promise<{ account: BankAccount; settings: AppSettings } | null> {
+  const tx = db.transaction(['accounts', 'settings', 'security'], 'readwrite');
+  const accountsStore = tx.objectStore('accounts');
+  const settingsStore = tx.objectStore('settings');
+
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+
+  const existing = await accountsStore.get(accountId);
+  if (!existing) {
+    await tx.done;
+    return null;
   }
 
-  const tx = db.transaction(['accounts', 'settings'], 'readwrite');
-  await tx.objectStore('accounts').put(account);
-  const settingsStore = tx.objectStore('settings');
-  const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
-  const nextSettings: AppSettings = {
-    ...current,
-    lastUsedAccountId: account.id,
+  const updated: BankAccount = {
+    ...existing,
+    archived: true,
+    deleted: true,
+    deletedAt: deletedAtIso,
   };
-  await settingsStore.put(toSettingsRecord(nextSettings));
+  await accountsStore.put(updated);
+
+  const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
+  const nextSettings: AppSettings =
+    current.lastUsedAccountId === accountId
+      ? { ...current, lastUsedAccountId: null }
+      : current;
+  if (current.lastUsedAccountId === accountId) {
+    await settingsStore.put(toSettingsRecord(nextSettings));
+  }
   await tx.done;
+
+  return { account: updated, settings: nextSettings };
 }
 
 /**
@@ -284,9 +403,13 @@ export async function saveAccount(
  */
 export async function saveCategory(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  category: Category
+  category: Category,
+  expectedEpoch?: string
 ): Promise<void> {
-  await db.put('categories', category);
+  const tx = db.transaction(['categories', 'security'], 'readwrite');
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+  await tx.objectStore('categories').put(category);
+  await tx.done;
 }
 
 /**
@@ -294,10 +417,12 @@ export async function saveCategory(
  */
 export async function saveSettings(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  patch: Partial<AppSettings>
+  patch: Partial<AppSettings>,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  const tx = db.transaction('settings', 'readwrite');
+  const tx = db.transaction(['settings', 'security'], 'readwrite');
   const settingsStore = tx.objectStore('settings');
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
   const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
   const nextSettings = toAppSettings({
     key: SETTINGS_KEY,
@@ -315,12 +440,17 @@ export async function saveSettings(
  */
 export async function markBackupOrExportCompleted(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  exportedAtIso: string
+  exportedAtIso: string,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  return saveSettings(db, {
-    lastBackupOrExportAt: exportedAtIso,
-    changesSinceLastBackup: 0,
-  });
+  return saveSettings(
+    db,
+    {
+      lastBackupOrExportAt: exportedAtIso,
+      changesSinceLastBackup: 0,
+    },
+    expectedEpoch
+  );
 }
 
 /**
@@ -336,11 +466,15 @@ export async function restoreBackupAtomic(
   }
 
   const valid = validation.payload;
-  const tx = db.transaction(['accounts', 'categories', 'transactions', 'settings'], 'readwrite');
+  const tx = db.transaction(
+    ['accounts', 'categories', 'transactions', 'settings', 'security'],
+    'readwrite'
+  );
   const accountsStore = tx.objectStore('accounts');
   const categoriesStore = tx.objectStore('categories');
   const transactionsStore = tx.objectStore('transactions');
   const settingsStore = tx.objectStore('settings');
+  const securityStore = tx.objectStore('security');
 
   const currentSettings = toAppSettings(await settingsStore.get(SETTINGS_KEY));
 
@@ -354,13 +488,7 @@ export async function restoreBackupAtomic(
   const categories = valid.categories.map((category) => ({ ...category }));
   const transactions = valid.transactions.map((item) => ({ ...item }));
 
-  await Promise.all([
-    ...accounts.map((account) => accountsStore.put(account)),
-    ...categories.map((category) => categoriesStore.put(category)),
-    ...transactions.map((item) => transactionsStore.put(item)),
-  ]);
-
-  const firstActiveAccount = accounts.find((account) => !account.archived);
+  const firstActiveAccount = accounts.find((account) => !account.archived && !account.deleted);
   const nextSettings: AppSettings = {
     ...currentSettings,
     expensePaymentModes: valid.expensePaymentModes
@@ -372,8 +500,16 @@ export async function restoreBackupAtomic(
     lastUsedAccountId: firstActiveAccount ? firstActiveAccount.id : null,
     changesSinceLastBackup: 0,
   };
+  const nextEpoch = createEpochToken();
 
-  await settingsStore.put(toSettingsRecord(nextSettings));
+  await Promise.all([
+    ...accounts.map((account) => accountsStore.put(account)),
+    ...categories.map((category) => categoriesStore.put(category)),
+    ...transactions.map((item) => transactionsStore.put(item)),
+    settingsStore.put(toSettingsRecord(nextSettings)),
+    securityStore.put({ key: DATA_EPOCH_KEY, epoch: nextEpoch }),
+  ]);
+
   await tx.done;
 
   return {
@@ -381,11 +517,12 @@ export async function restoreBackupAtomic(
     categories: sortCategories(categories),
     transactions: sortTransactions(transactions),
     settings: nextSettings,
+    dataEpoch: nextEpoch,
   };
 }
 
 function isSecurityLockRecord(
-  record: SecurityRecord | SecurityThrottleRecord | undefined
+  record: SecurityStoreValue | undefined
 ): record is SecurityRecord {
   return Boolean(record && record.key === SECURITY_KEY);
 }
@@ -401,7 +538,7 @@ function toNonNegativeTimestamp(value: unknown): number {
 }
 
 function normalizeThrottleRecord(
-  record: SecurityRecord | SecurityThrottleRecord | undefined
+  record: SecurityStoreValue | undefined
 ): SecurityThrottleRecord {
   if (!record || record.key !== SECURITY_THROTTLE_KEY) {
     return {
@@ -562,10 +699,19 @@ export async function deleteSecurityRecord(
  */
 export async function restoreDeletedTransactionAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  record: Transaction
+  record: Transaction,
+  expectedEpoch?: string
 ): Promise<AppSettings> {
-  const tx = db.transaction(['transactions', 'settings'], 'readwrite');
+  const tx = db.transaction(['transactions', 'settings', 'accounts', 'security'], 'readwrite');
   const settingsStore = tx.objectStore('settings');
+
+  await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+  if (expectedEpoch !== undefined) {
+    const targetAccount = await tx.objectStore('accounts').get(record.accountId);
+    if (!targetAccount) {
+      throw new StaleDataError();
+    }
+  }
 
   await tx.objectStore('transactions').put(record);
   const current = toAppSettings(await settingsStore.get(SETTINGS_KEY));
@@ -577,4 +723,48 @@ export async function restoreDeletedTransactionAtomic(
   await tx.done;
 
   return nextSettings;
+}
+
+/**
+ * Atomically clears all stored accounts, transactions, custom categories/settings, and security
+ * credentials/throttles, then seeds default categories and settings for a fresh start.
+ */
+export async function clearAllDataAtomic(
+  db: IDBPDatabase<MomExpenseDbSchema>
+): Promise<AppDbState> {
+  const tx = db.transaction(
+    ['accounts', 'categories', 'transactions', 'settings', 'security'],
+    'readwrite'
+  );
+  const accountsStore = tx.objectStore('accounts');
+  const categoriesStore = tx.objectStore('categories');
+  const transactionsStore = tx.objectStore('transactions');
+  const settingsStore = tx.objectStore('settings');
+  const securityStore = tx.objectStore('security');
+
+  await Promise.all([
+    accountsStore.clear(),
+    categoriesStore.clear(),
+    transactionsStore.clear(),
+    settingsStore.clear(),
+    securityStore.clear(),
+  ]);
+
+  const categories = DEFAULT_CATEGORIES.map((category) => ({ ...category }));
+  const settings = cloneDefaultSettings();
+  const nextEpoch = createEpochToken();
+  await Promise.all([
+    ...categories.map((category) => categoriesStore.put(category)),
+    settingsStore.put(toSettingsRecord(settings)),
+    securityStore.put({ key: DATA_EPOCH_KEY, epoch: nextEpoch }),
+  ]);
+  await tx.done;
+
+  return {
+    accounts: [],
+    categories: sortCategories(categories),
+    transactions: [],
+    settings,
+    dataEpoch: nextEpoch,
+  };
 }

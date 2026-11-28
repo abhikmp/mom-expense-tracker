@@ -34,7 +34,7 @@ export function HomeView({ onEditTx }: HomeViewProps) {
     openPinModal,
   } = useApp();
 
-  const activeAccounts = accounts.filter((a) => !a.archived);
+  const activeAccounts = accounts.filter((a) => !a.archived && !a.deleted);
   const totalPaise = computeTotalActiveBalancePaise(accounts, transactions);
   const spending = computeMonthlyCategorySpending(selectedMonth, transactions, categories);
   const recent10 = getSortedTransactions(transactions).slice(0, 10);
