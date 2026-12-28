@@ -1,0 +1,252 @@
+import { expect, it } from 'vitest';
+import { computeAccountBalancePaise } from '../../src/domain/calculations';
+import { fund, postDue } from '../../src/domain/fdLedger';
+import { review } from '../../src/domain/fdReview';
+import type { FdCommand, FdDeposit, FdState } from '../../src/domain/fdTypes';
+import { annual50k, monthly50k, october40k, sixPayments } from './fdFixtures';
+
+const today = '2026-05-01';
+const savings = { id: 'savings', name: 'Bank', startingBalancePaise: 0, createdAt: today, archived: false };
+const monthly = { ...sixPayments, principalPaise: 6000000, terms: { ...sixPayments.terms, rateBps: 660 } };
+function empty(deposit: FdDeposit = monthly): FdState {
+  return { accounts: [savings, { ...savings, id: 'fd', name: 'FD', fd: deposit.terms }],
+    transactions: [], deposits: [], payments: [] };
+}
+const initial = postDue(fund(empty(), { deposit: monthly }, today), today);
+const paymentId = initial.payments[0].id;
+const confirm = { type: 'payment', paymentId, status: 'confirmed', actualPaise: 30000, included: false } as const;
+const pending = { ...confirm, status: 'pending', actualPaise: undefined } as const;
+const included = fund(empty(), { deposit: monthly, existingFd: true, includedInterest: true }, today);
+function deltaFrom(before: FdState) {
+  const opening = computeAccountBalancePaise(savings, before.transactions);
+  return (state: FdState) => computeAccountBalancePaise(savings, state.transactions) - opening;
+}
+const savingsDelta = deltaFrom(empty());
+
+it('changes only the difference and keeps the original credit in history', () => {
+  const corrected330to300 = review(initial, confirm, today).next;
+  const savingsDelta = deltaFrom(initial);
+  expect(savingsDelta(corrected330to300)).toBe(-3000)
+  const markedPending = review(initial, pending, today).next;
+  expect(savingsDelta(markedPending)).toBe(-33000)
+  expect(postDue(markedPending, today)).toEqual(markedPending)
+  expect(corrected330to300.payments[0]).toMatchObject({ estimatedPaise: 33000, history: [{ status: 'scheduled' }] });
+});
+
+it('distinguishes confirmation from inclusion and unpaid', () => {
+  const correctedIncluded = review(included, { ...confirm, included: true }, today).next;
+  expect(savingsDelta(correctedIncluded)).toBe(0)
+  const includedThenMissing = review(correctedIncluded, confirm, today).next;
+  expect(savingsDelta(includedThenMissing)).toBe(30000)
+  const missingThenIncluded = review(includedThenMissing, { ...confirm, included: true }, today).next;
+  expect(savingsDelta(missingThenIncluded)).toBe(0)
+  const unpaid = review(initial, { ...pending, status: 'unpaid', note: 'declined' }, today).next;
+  expect(savingsDelta(unpaid)).toBe(0)
+});
+
+const closureDate = '2026-11-01';
+const close = { type: 'closeEarly', settlements: [{ depositId: annual50k.id, date: closureDate,
+  destinationId: savings.id, amountPaise: 4900000 }] } as const;
+it('closes only selected deposits and records the difference', () => {
+  const first = fund(empty(annual50k), { deposit: annual50k }, closureDate);
+  const both = fund(first, { deposit: october40k }, closureDate);
+  const earlyClosure = review(both, close, closureDate);
+  expect(earlyClosure.next.deposits.find(d => d.id === annual50k.id)?.closedOn).toBe(closureDate)
+  expect(earlyClosure.next.deposits.find(d => d.id === october40k.id)?.closedOn).toBeUndefined()
+  const earlyDifferencePaise = earlyClosure.next.transactions.at(-1)?.fd?.differencePaise;
+  expect(earlyDifferencePaise).toBe(-100000)
+  expect(() => review(earlyClosure.next, close, closureDate)).toThrow();
+});
+
+it('can pay pending interest after closure', () => {
+  const marked = review(initial, pending, today).next;
+  const closed = review(marked, { type: 'closeEarly', settlements: [{ depositId: monthly.id, date: today,
+    amountPaise: 6000000, destinationId: savings.id }] }, today).next;
+  const confirmedAfterClosure = review(closed, { ...confirm, actualDate: '2026-05-05' }, '2026-05-05').next;
+  const savingsDelta = deltaFrom(closed);
+  expect(savingsDelta(confirmedAfterClosure)).toBe(30000)
+});
+
+it('requires a source and preserves the manual transaction when unlinking', () => {
+  const manualId = 'manual';
+  const manual = { ...initial.transactions[1], id: manualId, fd: undefined, mode: 'cash' };
+  const state = { ...included, transactions: [...included.transactions, manual] };
+  const link = { type: 'link', paymentId, transactionId: manualId } as const;
+  const unresolvedDuplicate = review(state, link, today);
+  expect(unresolvedDuplicate.unresolved).toContain(paymentId)
+  const linked = review(state, { ...link, source: 'manual' }, today).next;
+  expect(linked.transactions.filter(t => t.id === manualId)).toHaveLength(1)
+  expect(savingsDelta(linked)).toBe(33000);
+  const unlinked = review(linked, { type: 'unlink', paymentId, choice: 'pending' }, today).next;
+  expect(unlinked.transactions.some(t => t.id === manualId)).toBe(true)
+  expect(unlinked.transactions.at(-1)).toEqual(manual);
+});
+
+it('requires explicit matches and preserves payment identity', () => {
+  const paid = review(initial, confirm, today).next;
+  const change = { type: 'correct', depositId: monthly.id, replacement: { start: '2026-03-29' } } as const;
+  const ambiguousCorrection = review(paid, change, today);
+  expect(ambiguousCorrection.unresolved).toContain(paymentId)
+  const revised = review(paid, { ...change, matches: { [paymentId]: '2026-04-29' } }, today);
+  const revisedPayment = revised.next.payments[0];
+  expect(revisedPayment.actualPaise).toBe(30000)
+  expect(revisedPayment.id).toBe(paymentId);
+  expect(postDue(revised.next, today)).toEqual(revised.next);
+});
+
+const later = '2027-06-10';
+const matured = fund(empty(annual50k), { deposit: annual50k }, later);
+const renew: FdCommand = { type: 'settle', depositId: annual50k.id, date: '2027-04-10',
+  amountPaise: 5350000, destinationId: 'new', renewal: { deposit: { ...monthly50k, accountId: 'new' },
+    newAccount: { ...savings, id: 'new', name: 'New', fd: monthly50k.terms } } };
+it('starts renewal on the actual date and protects it from upstream corrections', () => {
+  const renewalCatchUp = review(matured, renew, later).next;
+  const renewed = renewalCatchUp.deposits[1];
+  expect(renewed.start).toBe('2027-04-10')
+  expect(renewalCatchUp.payments.filter(p => p.depositId === renewed.id)).toHaveLength(2)
+  const successor = structuredClone(renewed);
+  const revised = review(renewalCatchUp, { type: 'correct', depositId: annual50k.id,
+    replacement: { principalPaise: 5100000 } }, later);
+  expect(revised.next.deposits.find(d => d.id === successor.id)).toEqual(successor)
+  expect(revised.warnings).toContain('Review settlement')
+  expect(() => review(renewalCatchUp, { type: 'reverse', depositId: annual50k.id }, later)).toThrow();
+});
+
+it('warns for overdrafts and restores complete uncredited funding', () => {
+  const bank = empty();
+  bank.accounts[0] = { ...savings, startingBalancePaise: 6000000 };
+  const beforeDelete = fund(bank, { deposit: monthly, sourceId: savings.id }, monthly.start);
+  const negativeCorrection = review(beforeDelete, { type: 'correct', depositId: monthly.id,
+    replacement: { principalPaise: 6100000 } }, monthly.start);
+  expect(negativeCorrection.warnings).toContain('Negative balance')
+  const deleted = review(beforeDelete, { type: 'delete', depositId: monthly.id }, monthly.start);
+  const undo = review(deleted.next, { type: 'undo', depositId: monthly.id, beforeDelete }, monthly.start);
+  expect(undo.next.transactions).toEqual(beforeDelete.transactions)
+});
+
+it('reverses linked credits with history and no retry', () => {
+  const reversal = review(initial, { type: 'reverse', depositId: monthly.id }, today);
+  expect(reversal.next.payments.find(p => p.id === paymentId)?.history.length).toBeGreaterThan(0)
+  expect(savingsDelta(reversal.next)).toBe(0);
+  expect(postDue(reversal.next, today)).toEqual(reversal.next);
+});
+
+it('removes both shares of one split credit and preserves the other allocation', () => {
+  const date = '2026-06-01';
+  const state = fund(empty(monthly50k), { deposit: monthly50k, existingFd: true, retainedPaise: 40000 }, date);
+  const result = review(state, { ...pending, paymentId: state.payments[1].id }, date);
+  expect(result.changes).toEqual([{ accountId: 'fd', deltaPaise: -29167 }]);
+  expect(result.next.transactions[1].amountPaise).toBe(29167);
+  expect(result.next.payments[0]).toEqual(state.payments[0]);
+});
+
+it('binds the preview to the command, clock and all records without mutating inputs', () => {
+  const copy = structuredClone(initial);
+  const preview = review(initial, confirm, today);
+  expect(review(initial, confirm, today)).toEqual(preview);
+  expect(initial).toEqual(copy);
+  expect(review(initial, pending, today).revision).not.toBe(preview.revision);
+  expect(review(initial, confirm, '2026-05-02').revision).not.toBe(preview.revision);
+  copy.accounts[0].name = 'renamed';
+  expect(review(copy, confirm, today).revision).not.toBe(preview.revision);
+});
+
+it('blocks stale undo, deleting credited funding and stale settlement amounts', () => {
+  const beforeDelete = fund(empty(), { deposit: monthly }, monthly.start);
+  const deleted = review(beforeDelete, { type: 'delete', depositId: monthly.id }, monthly.start);
+  deleted.next.accounts[0].startingBalancePaise++;
+  expect(() => review(deleted.next, { type: 'undo', depositId: monthly.id, beforeDelete }, today)).toThrow(/Stale/);
+  expect(() => review(initial, { type: 'delete', depositId: monthly.id }, today)).toThrow();
+  expect(() => review(matured, { ...renew, amountPaise: 5000000 }, later)).toThrow();
+  for (const date of ['2027-03-31', '2027-06-11', '2027-04-31']) {
+    expect(() => review(matured, { ...renew, date }, later)).toThrow();
+  }
+});
+
+it('corrects a recipient only for one payment and refuses unavailable recipients', () => {
+  const date = '2026-06-01';
+  const state = postDue(initial, date);
+  const result = review(state, { ...confirm, recipientId: null }, date);
+  expect(result.changes).toEqual([{ accountId: 'savings', deltaPaise: -33000 },
+    { accountId: 'fd', deltaPaise: 30000 }]);
+  expect(result.next.payments[1]).toEqual(state.payments[1]);
+  expect(() => review(state, { ...confirm, recipientId: 'missing' }, date)).toThrow();
+});
+
+it('requires a new Savings destination for pending retained interest after closure', () => {
+  const due = postDue(matured, later);
+  const id = due.payments[0].id;
+  const marked = review(due, { ...pending, paymentId: id }, later).next;
+  const closed = review(marked, { type: 'settle', depositId: annual50k.id, amountPaise: 5000000,
+    destinationId: savings.id }, later).next;
+  expect(closed.deposits[0].closedOn).toBe(later);
+  const pay = { ...confirm, paymentId: id };
+  expect(review(closed, pay, later).unresolved).toContain(id);
+  expect(review(closed, { ...pay, recipientId: savings.id }, later).changes[0].deltaPaise).toBe(30000);
+});
+
+it('recalculates only untouched payments on repeated principal corrections', () => {
+  const date = '2026-06-01';
+  const state = review(postDue(initial, date), confirm, date).next;
+  const correct = (s: FdState, principalPaise: number) => review(s, { type: 'correct',
+    depositId: monthly.id, replacement: { principalPaise } }, date).next;
+  const result = correct(correct(state, 5000000), 4000000);
+  expect(result.payments[0]).toEqual(state.payments[0]);
+  expect(result.payments[1]).toMatchObject({ originalEstimatePaise: 33000, estimatedPaise: 22000 });
+  expect(result.payments[1].history.map(h => h.estimatedPaise)).toEqual([33000, 27500]);
+  expect(savingsDelta(result)).toBe(52000);
+});
+
+it('keeps a separate confirmed payment across catch-up without stealing a revised date', () => {
+  const paid = review(initial, confirm, today).next;
+  const result = review(paid, { type: 'correct', depositId: monthly.id, replacement: { start: '2026-03-29' },
+    matches: { [paymentId]: 'separate' } }, today).next;
+  expect(result.payments.map(p => p.due)).toEqual([today, '2026-04-29']);
+  expect(postDue(result, today)).toEqual(result);
+});
+
+it('corrects a renewal explicitly and reverses all successor effects before funding', () => {
+  const state = review(matured, renew, later).next;
+  const settlementId = state.deposits[0].settlementId!;
+  const changed = review(state, { type: 'correct', settlementId,
+    replacement: { date: '2027-04-11', amountPaise: 5300000 } }, later).next;
+  expect(changed.deposits[1]).toMatchObject({ start: '2027-04-11', principalPaise: 5300000, fundingId: settlementId });
+  expect(changed.payments.filter(p => p.depositId === monthly50k.id).map(p => p.due)).toEqual(['2027-05-11']);
+  const reopened = review(changed, { type: 'reverse', settlementId }, later).next;
+  expect(reopened.deposits[0]).toEqual(annual50k);
+  expect(computeAccountBalancePaise(reopened.accounts[2], reopened.transactions)).toBe(0);
+  expect(() => review(reopened, { type: 'reverse', settlementId }, later)).toThrow();
+  const reversed = review(reopened, { type: 'reverse', depositId: annual50k.id }, later).next;
+  expect(computeAccountBalancePaise(reversed.accounts[1], reversed.transactions)).toBe(0);
+});
+
+it('moves automatic retained credits with a corrected renewal destination', () => {
+  const state = review(matured, renew, later).next;
+  state.accounts.push({ ...state.accounts[2], id: 'other', name: 'Other' });
+  const result = review(state, { type: 'correct', settlementId: state.deposits[0].settlementId!,
+    replacement: { destinationId: 'other' } }, later);
+  expect(result.changes).toEqual([{ accountId: 'new', deltaPaise: -5412416 },
+    { accountId: 'other', deltaPaise: 5412416 }]);
+  expect(result.next.payments.map(p => p.id)).toEqual(state.payments.map(p => p.id));
+});
+
+it('uses included balance as the only source until explicit unlink', () => {
+  const manual = { ...initial.transactions[1], id: 'cash', fd: undefined };
+  const state = { ...included, transactions: [...included.transactions, manual] };
+  const linked = review(state, { type: 'link', paymentId, transactionId: manual.id, source: 'included' }, today);
+  expect(savingsDelta(linked.next)).toBe(0);
+  expect(review(linked.next, pending, today).unresolved).toContain(paymentId);
+  const independent = review(linked.next, { type: 'unlink', paymentId, choice: 'separate' }, today);
+  expect(savingsDelta(independent.next)).toBe(66000);
+  expect(independent.next.transactions).toContainEqual(manual);
+});
+
+it('adjusts a split payment without consuming another opening share', () => {
+  const date = '2026-06-01';
+  const state = fund(empty(monthly50k), { deposit: monthly50k, existingFd: true, retainedPaise: 40000 }, date);
+  const result = review(state, { ...confirm, paymentId: state.payments[1].id, actualPaise: 9000 }, date);
+  expect(result.changes).toEqual([{ accountId: 'fd', deltaPaise: -20167 }]);
+  expect(result.next.transactions[1].amountPaise).toBe(38167);
+  expect(result.next.payments[1].history[0].openingAllocation?.amountPaise).toBe(10833);
+  expect(result.next.payments[0]).toEqual(state.payments[0]);
+});

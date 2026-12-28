@@ -1,4 +1,5 @@
 import type { BankAccount, Transaction } from './types';
+import type { Funding } from './fdLedger';
 
 export interface FdTerms {
   rateBps: number;
@@ -18,9 +19,15 @@ export interface FdDeposit {
   closedOn?: string;
   settlementId?: string;
   successorId?: string;
+  reversedOn?: string;
 }
 
 interface FdPaymentValues {
+  originalEstimatePaise?: number;
+  included?: boolean;
+  separate?: boolean;
+  note?: string;
+  manual?: boolean;
   due: string;
   estimatedPaise: number;
   status: 'scheduled' | 'confirmed' | 'included' | 'pending' | 'unpaid';
@@ -40,7 +47,7 @@ interface FdPaymentValues {
 export interface FdPayment extends FdPaymentValues {
   id: string;
   depositId: string;
-  history: (FdPaymentValues & { date: string })[];
+  history: (FdPaymentValues & { date: string; recalculated?: boolean })[];
 }
 
 export interface AccountEffect {
@@ -54,6 +61,11 @@ export interface FdTransaction {
   effects: AccountEffect[];
   paymentId?: string;
   linkedDepositId?: string;
+  differencePaise?: number;
+  early?: boolean;
+  reversalOf?: string;
+  reversedOn?: string;
+  history?: { date: string; previous: Transaction }[];
 }
 
 export interface FdState {
@@ -61,4 +73,40 @@ export interface FdState {
   transactions: Transaction[];
   deposits: FdDeposit[];
   payments: FdPayment[];
+}
+
+export interface Settlement {
+  depositId: string;
+  date?: string;
+  amountPaise: number;
+  destinationId: string;
+  note?: string;
+}
+
+export type PaymentMatches = Record<string, string>; // payment ID to revised due date or 'separate'
+export type DepositReplacement = Partial<Pick<FdDeposit, 'principalPaise' | 'start' | 'terms'>>;
+export type SettlementReplacement = Partial<Pick<Settlement, 'date' | 'amountPaise' | 'destinationId' | 'note'>>;
+
+export type FdCommand =
+  | { type: 'fund'; input: Funding }
+  | { type: 'catchUp' }
+  | { type: 'payment'; paymentId: string; status: FdPayment['status']; included: boolean;
+      actualPaise?: number; actualDate?: string; recipientId?: string | null; note?: string }
+  | { type: 'link'; paymentId: string; transactionId: string; source?: 'manual' | 'included' }
+  | { type: 'unlink'; paymentId: string; choice: 'separate' | 'pending' }
+  | ({ type: 'settle'; renewal?: Funding } & Settlement)
+  | { type: 'closeEarly'; settlements: readonly Settlement[] }
+  | { type: 'correct'; depositId: string; replacement: DepositReplacement; matches?: PaymentMatches }
+  | { type: 'correct'; settlementId: string; replacement: SettlementReplacement; matches?: PaymentMatches }
+  | { type: 'delete'; depositId: string }
+  | { type: 'undo'; depositId: string; beforeDelete: FdState }
+  | { type: 'reverse'; depositId: string }
+  | { type: 'reverse'; settlementId: string };
+
+export interface FdPreview {
+  next: FdState;
+  changes: AccountEffect[];
+  warnings: string[];
+  unresolved: string[];
+  revision: string;
 }

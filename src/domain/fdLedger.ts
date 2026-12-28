@@ -18,7 +18,7 @@ export function accountHistory(transactions: Transaction[], accountId: string): 
   return transactions.filter(tx => effects(tx).some(effect => effect.accountId === accountId));
 }
 
-function activeSavings(accounts: BankAccount[], id: string): BankAccount {
+export function activeSavings(accounts: BankAccount[], id: string): BankAccount {
   const account = accounts.find(candidate => candidate.id === id);
   if (!account || account.fd || account.archived || account.deleted) {
     throw new Error('An active Savings account is required');
@@ -30,7 +30,7 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
   const { newAccount, sourceId, existingFd, retainedPaise = 0 } = input;
   const { accountId, start, principalPaise, fundingId, id } = input.deposit;
   if (start > anniversary(today, 0)) throw new Error('Funding date is in the future');
-  if (input.deposit.closedOn || input.deposit.settlementId || input.deposit.successorId ||
+  if (input.deposit.closedOn || input.deposit.settlementId || input.deposit.successorId || input.deposit.reversedOn ||
       state.deposits.some(item => item.id === id)) {
     throw new Error('Expected a new outstanding deposit');
   }
@@ -127,6 +127,8 @@ function postPayments(
 ): FdState {
   const date = anniversary(today, 0);
   const recorded = new Set(state.payments.map(payment => payment.id));
+  // A reviewed payment can move to another due date without changing its ID.
+  const occupied = new Set(state.payments.filter(p => !p.separate).map(p => [p.depositId, p.due].join(':')));
   const payments: FdPayment[] = [];
   const transactions: Transaction[] = [];
 
@@ -137,8 +139,11 @@ function postPayments(
     const accountId = recipientId ?? deposit.accountId;
     for (const credit of schedule(deposit)) {
       if (credit.due > date) break;
-      const id = `fd-payment-${deposit.id}-${credit.due}`;
-      if (recorded.has(id)) continue;
+      if (occupied.has([deposit.id, credit.due].join(':'))) continue;
+      const base = `fd-payment-${deposit.id}-${credit.due}`;
+      let id = base;
+      for (let n = 1; recorded.has(id); n++) id = base + '-' + n;
+      recorded.add(id);
 
       const covered = Math.min(remaining, credit.estimatedPaise);
       remaining -= covered;
@@ -159,6 +164,9 @@ function postPayments(
       if (alreadyIncluded) continue;
 
       payment.transactionId = `interest-${id}`;
+      if (state.transactions.some(tx => tx.id === payment.transactionId)) {
+        throw new Error('Duplicate interest transaction');
+      }
       transactions.push({
         id: payment.transactionId,
         type: 'deposit',
