@@ -145,6 +145,34 @@ it('counts retained opening interest once alongside included credits', () => {
   expect(computeAccountBalancePaise(account, postDue(opened, '2026-11-01').transactions)).toBe(5210000);
 });
 
+it.each([
+  { retainedPaise: 180000, includedCount: 6, credits: [] },
+  { retainedPaise: 45000, includedCount: 1, credits: [15000, 30000, 30000, 30000, 30000] },
+])('allocates $retainedPaise retained paise to the earliest FD payments', ({
+  retainedPaise, includedCount, credits,
+}) => {
+  const account = { ...monthly, fd: { ...sixPayments.terms, recipientId: null } };
+  const opened = fund({ ...base, accounts: [savings, account] }, {
+    ...existing, retainedPaise, includedInterest: false,
+  }, '2026-10-01');
+  expect(computeAccountBalancePaise(account, opened.transactions)).toBe(5180000);
+  expect(opened.payments.map(p => p.estimatedPaise)).toEqual(Array(6).fill(30000));
+  expect(opened.payments.map(p => p.status)).toEqual([
+    ...Array(includedCount).fill('included'), ...Array(credits.length).fill('scheduled'),
+  ]);
+  const posted = opened.transactions.filter(tx => tx.fd?.paymentId);
+  expect(posted.map(tx => tx.amountPaise)).toEqual(credits);
+  expect(posted.map(tx => tx.date)).toEqual(opened.payments.slice(includedCount).map(p => p.due));
+  expect(postDue(opened, '2026-10-01')).toEqual(opened);
+  expect(computeAccountBalancePaise(account, postDue(opened, '2026-11-01').transactions)).toBe(5210000);
+});
+
+it('keeps retained opening interest separate from Savings payouts', () => {
+  const opened = fund(monthlyBase, { ...existing, retainedPaise: 180000 }, '2026-10-01');
+  expect(computeAccountBalancePaise(monthly, opened.transactions)).toBe(5180000);
+  expect(savingsDelta(opened)).toBe(180000);
+});
+
 it('caps historical payments and keeps a mature deposit outstanding', () => {
   const today = '2027-05-01';
   const existingMatured = fund(monthlyBase, existing, today);

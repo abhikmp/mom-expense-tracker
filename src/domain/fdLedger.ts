@@ -103,7 +103,9 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     deposits: [...state.deposits, deposit],
     transactions: [...state.transactions, ...additions],
   };
-  return existingFd ? postPayments(funded, today, [deposit], input.includedInterest) : funded;
+  if (!existingFd) return funded;
+  const retainedCoverage = deposit.terms.recipientId === null ? retainedPaise : 0;
+  return postPayments(funded, today, [deposit], input.includedInterest, retainedCoverage);
 }
 
 export function maturities(state: FdState, today: string): FdDeposit[] {
@@ -117,7 +119,13 @@ export function postDue(state: FdState, today: string): FdState {
   return postPayments(state, today, state.deposits);
 }
 
-function postPayments(state: FdState, today: string, deposits: FdDeposit[], included = false): FdState {
+function postPayments(
+  state: FdState,
+  today: string,
+  deposits: FdDeposit[],
+  included = false,
+  retainedCoverage = 0,
+): FdState {
   const date = anniversary(today, 0);
   const recorded = new Set(state.payments.map(payment => payment.id));
   const payments: FdPayment[] = [];
@@ -125,6 +133,7 @@ function postPayments(state: FdState, today: string, deposits: FdDeposit[], incl
 
   for (const deposit of deposits) {
     if (deposit.closedOn) continue;
+    let remaining = retainedCoverage;
     const { recipientId } = deposit.terms;
     const accountId = recipientId ?? deposit.accountId;
     for (const credit of schedule(deposit)) {
@@ -132,16 +141,20 @@ function postPayments(state: FdState, today: string, deposits: FdDeposit[], incl
       const id = `fd-payment-${deposit.id}-${credit.due}`;
       if (recorded.has(id)) continue;
 
+      const covered = Math.min(remaining, credit.estimatedPaise);
+      remaining -= covered;
+      const amountPaise = credit.estimatedPaise - covered;
+      const alreadyIncluded = included || (covered > 0 && amountPaise === 0);
       const payment: FdPayment = {
         ...credit,
         id,
         depositId: deposit.id,
         recipientId,
-        status: included ? 'included' : 'scheduled',
+        status: alreadyIncluded ? 'included' : 'scheduled',
         history: [],
       };
       payments.push(payment);
-      if (included) continue;
+      if (alreadyIncluded) continue;
 
       payment.transactionId = `interest-${id}`;
       transactions.push({
@@ -149,7 +162,7 @@ function postPayments(state: FdState, today: string, deposits: FdDeposit[], incl
         type: 'deposit',
         direction: 'incoming',
         accountId,
-        amountPaise: credit.estimatedPaise,
+        amountPaise,
         date: credit.due,
         createdAt: today + 'T00:00:00',
         updatedAt: today + 'T00:00:00',
@@ -160,7 +173,7 @@ function postPayments(state: FdState, today: string, deposits: FdDeposit[], incl
           depositId: deposit.id,
           kind: 'interest',
           paymentId: id,
-          effects: [{ accountId, deltaPaise: credit.estimatedPaise }],
+          effects: [{ accountId, deltaPaise: amountPaise }],
         },
       });
     }
