@@ -1,3 +1,5 @@
+import type { FdTerms, FdTransaction } from './fdTypes';
+
 export type TransactionType = 'expense' | 'deposit' | 'transfer';
 export type TransactionDirection = 'outgoing' | 'incoming';
 export type ThemeMode = 'light' | 'dark';
@@ -10,6 +12,7 @@ export type FilterTypeKey =
   | 'transfer-incoming';
 
 export interface BankAccount {
+  fd?: FdTerms;
   id: string;
   name: string;
   startingBalancePaise: number;
@@ -28,6 +31,7 @@ export interface Category {
 }
 
 export interface Transaction {
+  fd?: FdTransaction;
   id: string;
   type: TransactionType;
   direction: TransactionDirection;
