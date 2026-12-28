@@ -1447,6 +1447,8 @@ export function AppProvider({
           accounts,
           categories,
           transactions,
+          deposits,
+          payments,
           settings,
           exportedAt,
         });
@@ -1461,7 +1463,7 @@ export function AppProvider({
         setBackupDismissed(false);
         showToast(`Downloaded backup ${filename}.`);
       }),
-    [accounts, categories, getDb, runWithErrorToast, settings, showToast, transactions]
+    [accounts, categories, deposits, payments, getDb, runWithErrorToast, settings, showToast, transactions]
   );
 
   const restoreBackup = useCallback(

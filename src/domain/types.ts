@@ -1,4 +1,4 @@
-import type { FdTerms, FdTransaction } from './fdTypes';
+import type { FdDeposit, FdPayment, FdTerms, FdTransaction } from './fdTypes';
 
 export type TransactionType = 'expense' | 'deposit' | 'transfer';
 export type TransactionDirection = 'outgoing' | 'incoming';
@@ -92,6 +92,8 @@ export interface FilterState {
 export interface BackupPayload {
   _note: string;
   schemaVersion: number;
+  deposits?: FdDeposit[];
+  payments?: FdPayment[];
   exportedAt: string;
   accounts: BankAccount[];
   categories: Category[];

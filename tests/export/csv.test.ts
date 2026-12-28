@@ -389,3 +389,16 @@ describe('exportCsvFiles', () => {
     expect(clickSpy).toHaveBeenCalledTimes(2);
   });
 });
+
+it('keeps a filtered linked movement on one row and suppresses included manual credits', () => {
+  const funding: Transaction = { ...TRANSACTIONS[2], fd: { kind: 'funding', depositId: 'd', effects: [
+    { accountId: 'acc-old', deltaPaise: -10000 }, { accountId: 'fd', deltaPaise: 10000 },
+  ] } };
+  const included: Transaction = { ...TRANSACTIONS[1], fd: { kind: 'interest', depositId: 'd',
+    paymentId: 'p', effects: [] } };
+  const rows = buildTransactionsCsv([funding, included], ACCOUNTS, CATEGORIES).split('\r\n');
+  expect(rows).toHaveLength(3);
+  expect(buildTransactionsCsv([funding], ACCOUNTS, CATEGORIES, 'acc-old')).toContain('100.00,-100.00');
+  expect(rows[1]).toContain('FD funding,outgoing,Old ICICI,,GPay,100.00,0.00');
+  expect(rows[2]).toContain('FD interest,incoming,SBI Savings,,Cash,250.00,0.00');
+});

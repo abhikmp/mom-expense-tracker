@@ -17,7 +17,7 @@ import {
   type SecurityThrottleRecord,
   type Transaction,
 } from '../domain/types';
-import { validateBackupPayload } from '../domain/validation';
+import { safeBalances, validateBackupPayload } from '../domain/validation';
 
 const DEFAULT_DB_NAME = 'mom-expense-tracker';
 const DB_VERSION = 3;
@@ -562,17 +562,13 @@ export async function restoreBackupAtomic(
     throw new Error(validation.error);
   }
 
-  const valid = validation.payload;
-  if (valid.schemaVersion === 1 && (valid.accounts.some(a => a.fd) || valid.transactions.some(t => t.fd))) {
-    throw new Error('Legacy backups cannot contain FD movements.');
-  }
-  return restoreStateAtomic(db, valid, expectedEpoch);
+  return restoreStateAtomic(db, validation.payload, expectedEpoch);
 }
 
 // Storage boundary for an already validated dataset. Legacy backups omit both collections.
 export function restoreStateAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  valid: BackupPayload & Partial<Pick<FdState, 'deposits' | 'payments'>>,
+  valid: BackupPayload,
   expectedEpoch?: string,
   today = getTodayLocalISO()
 ): Promise<AppDbState> {
@@ -600,6 +596,7 @@ export function restoreStateAtomic(
 
     const restored = { accounts, transactions, deposits: valid.deposits ?? [], payments: valid.payments ?? [] };
     const next = postDue(restored, today);
+    if (!safeBalances(next)) throw new Error('Unsafe balance after restore.');
     const firstActiveAccount = accounts.find((account) => !account.fd && !account.archived && !account.deleted);
     const nextSettings: AppSettings = {
       ...currentSettings,

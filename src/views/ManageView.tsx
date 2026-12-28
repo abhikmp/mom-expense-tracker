@@ -16,6 +16,7 @@ import {
   parseRupeesToPaise,
 } from '../domain/money';
 import type { BackupPayload } from '../domain/types';
+import { downloadPassbook } from '../export/csv';
 import { validateBackupPayload } from '../domain/validation';
 import { useApp } from '../state/AppContext';
 
@@ -27,6 +28,8 @@ export function ManageView() {
     accounts,
     categories,
     transactions,
+    deposits,
+    payments,
     settings,
     manageJumpTarget,
     hasPin,
@@ -710,6 +713,12 @@ export function ManageView() {
             <ShareNetwork size={18} aria-hidden="true" />
             <span>Export All (.csv)</span>
           </button>
+          {accounts.filter(account => account.fd).map(account => (
+            <button key={account.id} type="button" className="btn btn-secondary"
+              onClick={() => downloadPassbook({ accounts, transactions, deposits, payments }, account)}>
+              Export {account.name} passbook (.csv)
+            </button>
+          ))}
         </section>
 
         <section id="sec-backup" className="card form-stack" aria-label="Backup and Restore">
