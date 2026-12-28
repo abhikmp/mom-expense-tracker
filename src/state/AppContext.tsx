@@ -10,7 +10,9 @@ import {
 } from 'react';
 import type { IDBPDatabase } from 'idb';
 import { computeAdjustedStartingBalancePaise } from '../domain/calculations';
-import { getCurrentMonthYM } from '../domain/dates';
+import { review } from '../domain/fdReview';
+import type { FdCommand, FdPreview, FdState } from '../domain/fdTypes';
+import { getCurrentMonthYM, getTodayLocalISO } from '../domain/dates';
 import { formatRupees } from '../domain/money';
 import {
   DEFAULT_SETTINGS,
@@ -33,6 +35,7 @@ import {
   verifySecret,
 } from '../security/crypto';
 import {
+  applyFdAtomic,
   clearAllDataAtomic,
   clearSecurityThrottle,
   createSecurityRecordIfAbsent,
@@ -73,11 +76,11 @@ export interface NavigateOptions {
   bankId?: string | null;
 }
 
-export interface AppContextValue {
+export interface AppContextValue extends FdState {
+  previewFd(command: FdCommand): FdPreview;
+  commitFd(command: FdCommand, revision: string): Promise<void>;
   loading: boolean;
-  accounts: BankAccount[];
   categories: Category[];
-  transactions: Transaction[];
   settings: AppSettings;
   view: ViewId;
   selectedBankId: string | null;
@@ -189,6 +192,8 @@ export function AppProvider({
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [deposits, setDeposits] = useState<FdState['deposits']>([]);
+  const [payments, setPayments] = useState<FdState['payments']>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
@@ -274,7 +279,7 @@ export function AppProvider({
       }
       dbRef.current = db;
       const [loaded, loadedSecurity, loadedThrottle] = await Promise.all([
-        loadAppState(db),
+        loadAppState(db, getTodayLocalISO()),
         loadSecurityRecord(db),
         loadSecurityThrottle(db),
       ]);
@@ -284,6 +289,8 @@ export function AppProvider({
         setAccounts(loaded.accounts);
         setCategories(loaded.categories);
         setTransactions(loaded.transactions);
+        setDeposits(loaded.deposits);
+        setPayments(loaded.payments);
         setSettings((prev) =>
           themeToggledDuringInitRef.current
             ? { ...loaded.settings, theme: prev.theme }
@@ -480,6 +487,8 @@ export function AppProvider({
     setAccounts(loaded.accounts);
     setCategories(loaded.categories);
     setTransactions(loaded.transactions);
+    setDeposits(loaded.deposits);
+    setPayments(loaded.payments);
     setSettings(loaded.settings);
     setBackupDismissed(false);
     setSelectedBankId(null);
@@ -491,15 +500,19 @@ export function AppProvider({
     setView('home');
   }, []);
 
-  const applyDataRefresh = useCallback((loaded: AppDbState) => {
-    pendingUndoEpochRef.current += 1;
-    setLastDeletedTx(null);
+  const applyDataRefresh = useCallback((loaded: AppDbState, invalidateUndo = true) => {
+    if (invalidateUndo) {
+      pendingUndoEpochRef.current += 1;
+      setLastDeletedTx(null);
+    }
     themeToggledDuringInitRef.current = false;
     dataEpochRef.current = loaded.dataEpoch;
     setDataEpoch(loaded.dataEpoch);
     setAccounts(loaded.accounts);
     setCategories(loaded.categories);
     setTransactions(loaded.transactions);
+    setDeposits(loaded.deposits);
+    setPayments(loaded.payments);
     setSettings(loaded.settings);
   }, []);
 
@@ -520,7 +533,7 @@ export function AppProvider({
   }, []);
 
   const syncSecurityFromDb = useCallback(
-    async (forceDataReload: boolean = false): Promise<SecurityRecord | null> => {
+    async (forceDataReload: boolean = false, resume = false): Promise<SecurityRecord | null> => {
       const db = await getDb();
       const [latest, latestThrottle, latestEpoch] = await Promise.all([
         loadSecurityRecord(db),
@@ -530,30 +543,14 @@ export function AppProvider({
       const current = securityRecordRef.current;
       const epochChanged = latestEpoch !== dataEpochRef.current;
 
-      if (epochChanged || forceDataReload) {
-        const loaded = await loadAppState(db);
-        if (epochChanged) {
+      if (epochChanged || forceDataReload || resume) {
+        const loaded = await loadAppState(db, getTodayLocalISO());
+        if (loaded.dataEpoch !== dataEpochRef.current) {
           applyCrossTabDataSync(loaded);
         } else {
-          applyDataRefresh(loaded);
+          applyDataRefresh(loaded, forceDataReload || current?.updatedAt !== latest?.updatedAt);
         }
-        if (!latest) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          updateUnlocked(false);
-          backgroundedAtRef.current = null;
-          setPinModalMode(null);
-        } else {
-          securityRecordRef.current = latest;
-          setSecurityRecord(latest);
-          if (!current || current.updatedAt !== latest.updatedAt) {
-            updateUnlocked(false);
-            backgroundedAtRef.current = null;
-            setPinModalMode(null);
-          }
-        }
-        applyThrottleState(latestThrottle);
-        return latest;
+        if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
       }
 
       if (!latest) {
@@ -598,23 +595,32 @@ export function AppProvider({
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(channelName);
       broadcastChannelRef.current = channel;
-      channel.onmessage = () => {
-        void syncSecurityFromDb().catch(() => {});
+      channel.onmessage = event => {
+        void syncSecurityFromDb(false, event.data?.type === 'fd-changed').catch(() => {});
       };
     }
 
+    let midnight: number;
     const handleFocus = () => {
-      void syncSecurityFromDb().catch(() => {});
+      void syncSecurityFromDb(false, true).catch(() => {});
+      scheduleMidnight();
     };
+    function scheduleMidnight() {
+      window.clearTimeout(midnight);
+      const next = new Date();
+      const now = next.getTime();
+      next.setHours(24, 0, 0, 0);
+      midnight = window.setTimeout(handleFocus, next.getTime() - now);
+    }
+    scheduleMidnight();
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void syncSecurityFromDb().catch(() => {});
-      }
+      if (document.visibilityState === 'visible') handleFocus();
     };
 
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.clearTimeout(midnight);
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (channel) {
@@ -708,6 +714,23 @@ export function AppProvider({
     },
     [showToast, syncSecurityFromDb]
   );
+
+  const previewFd = useCallback((command: FdCommand) => {
+    if (loading || checkIsLocked()) throw new Error('Unlock to review FD changes.');
+    return review({ accounts, transactions, deposits, payments }, command, getTodayLocalISO());
+  }, [accounts, transactions, deposits, payments, loading, checkIsLocked]);
+
+  const commitFd = useCallback((command: FdCommand, revision: string) =>
+    runWithErrorToast('Could not save FD changes.', async () => {
+      const db = await getDb();
+      if (loading || checkIsLocked()) throw new Error('Unlock to save FD changes.');
+      const next = await applyFdAtomic(db, command, getTodayLocalISO(), dataEpoch, revision,
+        securityRecordRef.current?.updatedAt ?? null);
+      applyDataRefresh(next);
+      try {
+        broadcastChannelRef.current?.postMessage({ type: 'fd-changed' });
+      } catch { /* Channel closed during teardown. */ }
+    }), [applyDataRefresh, checkIsLocked, dataEpoch, getDb, loading, runWithErrorToast]);
 
   const toggleTheme = useCallback(async () => {
     themeToggledDuringInitRef.current = true;
@@ -1239,7 +1262,7 @@ export function AppProvider({
         if (!target) return;
         const updated: BankAccount = { ...target, name: trimmed };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
       }),
     [accounts, getDb, runWithErrorToast]
@@ -1250,6 +1273,7 @@ export function AppProvider({
       runWithErrorToast('Could not update bank balance. Please try again.', async () => {
         const target = accounts.find((a) => a.id === id);
         if (!target) return;
+        if (target.fd) throw new Error('Fund the FD instead.');
         const startingBalancePaise = computeAdjustedStartingBalancePaise(
           desiredBalancePaise,
           id,
@@ -1257,7 +1281,7 @@ export function AppProvider({
         );
         const updated: BankAccount = { ...target, startingBalancePaise };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target, desiredBalancePaise);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
       }),
@@ -1271,7 +1295,7 @@ export function AppProvider({
         if (!target || target.deleted) return;
         const updated: BankAccount = { ...target, archived };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
         showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
@@ -1436,7 +1460,7 @@ export function AppProvider({
         'Could not restore backup. Your existing data was not changed.',
         async () => {
           const db = await getDb();
-          const restored = await restoreBackupAtomic(db, payload);
+          const restored = await restoreBackupAtomic(db, payload, dataEpoch);
           pendingUndoEpochRef.current += 1;
           setLastDeletedTx(null);
           dataEpochRef.current = restored.dataEpoch;
@@ -1444,6 +1468,8 @@ export function AppProvider({
           setAccounts(restored.accounts);
           setCategories(restored.categories);
           setTransactions(restored.transactions);
+          setDeposits(restored.deposits);
+          setPayments(restored.payments);
           setSettings(restored.settings);
           setBackupDismissed(false);
           setSelectedBankId(null);
@@ -1459,7 +1485,7 @@ export function AppProvider({
           setView('home');
         }
       ),
-    [getDb, postDataChanged, runWithErrorToast, showToast]
+    [dataEpoch, getDb, postDataChanged, runWithErrorToast, showToast]
   );
 
   const clearAllData = useCallback(
@@ -1470,7 +1496,7 @@ export function AppProvider({
       }
       try {
         const db = await getDb();
-        const reset = await clearAllDataAtomic(db);
+        const reset = await clearAllDataAtomic(db, dataEpoch);
         pendingUndoEpochRef.current += 1;
         setLastDeletedTx(null);
         securityRecordRef.current = null;
@@ -1485,6 +1511,8 @@ export function AppProvider({
         setAccounts(reset.accounts);
         setCategories(reset.categories);
         setTransactions(reset.transactions);
+        setDeposits(reset.deposits);
+        setPayments(reset.payments);
         setSettings(reset.settings);
         setBackupDismissed(false);
         setSelectedBankId(null);
@@ -1502,6 +1530,7 @@ export function AppProvider({
       }
     },
     [
+      dataEpoch,
       getDb,
       postDataChanged,
       resetThrottleState,
@@ -1514,6 +1543,10 @@ export function AppProvider({
   const value = useMemo<AppContextValue>(
     () => ({
       loading,
+      deposits,
+      payments,
+      previewFd,
+      commitFd,
       accounts,
       categories,
       transactions,
@@ -1581,6 +1614,10 @@ export function AppProvider({
     }),
     [
       loading,
+      deposits,
+      payments,
+      previewFd,
+      commitFd,
       accounts,
       categories,
       transactions,
