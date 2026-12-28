@@ -308,6 +308,79 @@ it('refreshes settlement inputs on correction and validates both versions after 
   }
 });
 
+it('rejects a fabricated scheduled identity substituted for a pending historical payment', () => {
+  const settlementId = mixed.deposits[0].settlementId!;
+  const state = review(mixed, { type: 'correct', settlementId, replacement: { amountPaise: 5120000 } }, today).next;
+  const previous = state.transactions.find(t => t.id === settlementId)!.fd!.history![0].previous;
+  const snapshot = previous.fd!.settlement!;
+  const may = snapshot.payments.find(p => p.due === '2026-05-01')!;
+  may.id += '-999';
+  may.retainedPaise = 30000;
+  snapshot.heldPaise = 5180000;
+  previous.fd!.effects[0].deltaPaise = -5180000;
+  previous.fd!.differencePaise = previous.amountPaise - 5180000;
+  expect(valid(state)).toBe(false);
+});
+
+it('preserves earlier settlement revisions through recalculation, removal and reposting', () => {
+  const change = (state: FdState, rateBps: number, schedule: 'monthly' | 'quarterly') =>
+    review(state, { type: 'correct', depositId: retained.id,
+      replacement: { terms: { ...retained.terms, rateBps, schedule } } }, today).next;
+  const settled = review(posted, { type: 'closeEarly', settlements: [{ depositId: retained.id,
+    date: today, amountPaise: 5000000, destinationId: savings.id }] }, today).next;
+  const recalculated = change(settled, 600, 'monthly');
+  expect(valid(recalculated)).toBe(true);
+  const removed = change(recalculated, 600, 'quarterly');
+  expect(removed.payments).toHaveLength(2);
+  expect(valid(removed)).toBe(true);
+  const restored = change(removed, 600, 'monthly');
+  expect(restored.payments).toHaveLength(6);
+  expect(restored.transactions.filter(t => t.fd?.kind === 'interest')).toHaveLength(6);
+  expect(valid(restored)).toBe(true);
+  removed.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!.settlement!.payments[0].id += '-999';
+  expect(valid(removed)).toBe(false);
+});
+
+it('requires the discarded October credit for the previous closure date only', () => {
+  const settlementId = mixed.deposits[0].settlementId!;
+  const state = review(mixed, { type: 'correct', settlementId, replacement: { date: '2026-09-01' } }, today).next;
+  expect(state.payments).toEqual(mixed.payments.slice(0, 5));
+  expect(valid(state)).toBe(true);
+  delete state.deposits[0].discardedPayments;
+  expect(valid(state)).toBe(false);
+});
+
+it.each([0, 1])('requires terms on open funding correction %i', index => {
+  const first = review(annual, { type: 'correct', depositId: annual50k.id,
+    replacement: { principalPaise: 4900000 } }, today).next;
+  const state = review(first, { type: 'correct', depositId: annual50k.id,
+    replacement: { principalPaise: 5000000 } }, today).next;
+  expect(valid(state)).toBe(true);
+  delete state.transactions.find(t => t.fd?.kind === 'funding')!.fd!.history![index].fundingTerms;
+  expect(valid(state)).toBe(false);
+});
+
+it('restores corrected open funding, settles and restores the exported settlement', async () => {
+  const corrected = review(annual, { type: 'correct', depositId: annual50k.id,
+    replacement: { terms: { ...annual50k.terms, termMonths: 6 } } }, today).next;
+  const db = await openAppDb('corrected-funding-round-trip');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 9, 1));
+    const restored = await restoreBackupAtomic(db, JSON.parse(JSON.stringify(backup(corrected))));
+    const paid = review(restored, { type: 'settle', depositId: annual50k.id,
+      amountPaise: 5175000, destinationId: savings.id }, today).next;
+    const exported = JSON.parse(JSON.stringify(backup(paid)));
+    expect(validateBackupPayload(exported).valid).toBe(true);
+    const again = await restoreBackupAtomic(db, exported);
+    expect(again.deposits[0].closedOn).toBe(today);
+    expect(again.transactions.find(t => t.fd?.kind === 'withdrawal')?.fd?.settlement?.heldPaise).toBe(5175000);
+  } finally {
+    vi.useRealTimers();
+    db.close();
+  }
+});
+
 it('rejects absent, malformed and inconsistent settlement inputs', () => {
   const state = structuredClone(renewed);
   const movement = state.transactions.find(t => t.id === 'renew')!.fd!;

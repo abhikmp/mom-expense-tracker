@@ -77,6 +77,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
   const allocations = new Map<string, number>();
   const occupied = new Map<string, Set<string>>();
   const reversals = new Set<string>();
+  const unusedDiscards = new Set<string>();
 
   function terms(t: FdTerms) {
     return t && positive(t.rateBps) && positive(t.termMonths) && t.termMonths < 120000 &&
@@ -97,6 +98,20 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         !(funding.fd.kind === 'funding' && funding.fd.depositId === d.id ||
           funding.fd.kind === 'renewal' && funding.fd.linkedDepositId === d.id) ||
         funding.fd.reversedOn !== d.reversedOn) return false;
+    if (funding.fd.kind === 'funding') {
+      const history = funding.fd.history;
+      const original = history?.length ? history[0].fundingTerms : d.terms;
+      if (!original || !sameTerms(original, { ...account.fd, recipientId: original.recipientId })) return false;
+    }
+    if (d.discardedPayments !== undefined) {
+      if (!Array.isArray(d.discardedPayments)) return false;
+      for (const p of d.discardedPayments) {
+        if (!isNonEmptyString(p.id) || credits.has(p.id) || unusedDiscards.has(p.id) || !validDate(p.due) ||
+            !Array.isArray(p.revisions) || !p.revisions.length || !p.revisions.every(r =>
+              validDate(r.date) && isSafeInt(r.estimatedPaise) && r.estimatedPaise >= 0 && recipient(r.recipientId))) return false;
+        unusedDiscards.add(p.id);
+      }
+    }
     if (d.closedOn === undefined) {
       if (account.archived || account.deleted || d.settlementId !== undefined ||
           d.reversedOn !== undefined || d.successorId !== undefined) return false;
@@ -233,13 +248,6 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         !sameTerms(s.terms, contract) ||
         tx.date < s.start || fd.early !== (tx.date < anniversary(s.start, s.terms.termMonths))) return false;
 
-    // Only the payout destination can change on a funded scheme.
-    if (funding.fd!.kind === 'funding') {
-      const original = history.length ? history[0].fundingTerms : d.terms;
-      const scheme = banks.get(d.accountId)!.fd!;
-      if (!original || !sameTerms(original, { ...scheme, recipientId: original.recipientId })) return false;
-    }
-
     // Unallocated opening interest is invariant. Reviews trim the opening
     // movement and its allocated shares together.
     const openingId = d.fundingId + '-retained';
@@ -263,12 +271,13 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         const expected = retained ? p.actualPaise ?? p.estimatedPaise : p.openingAllocation?.amountPaise ?? 0;
         if (row.retainedPaise !== expected || expected && (p.actualDate ?? p.due) > tx.date) return false;
       } else {
-        // Recalculation can discard only untouched scheduled payments.
-        const estimate = due.get(row.due);
-        const base = 'fd-payment-' + d.id + '-' + row.due;
-        if (!(prior || historical || fd.reversedOn) || estimate === undefined ||
-            !(row.id === base || row.id.startsWith(base + '-') && /^\d+$/.test(row.id.slice(base.length + 1))) ||
-            row.retainedPaise !== (s.terms.recipientId === null ? estimate : 0)) return false;
+        const discarded = d.discardedPayments?.find(p => p.id === row.id);
+        const revision = discarded?.revisions[row.revision];
+        if (!(prior || historical || fd.reversedOn) || !discarded || discarded.due !== row.due ||
+            !revision || !validRevision(discarded.revisions, row.revision, day) ||
+            revision.estimatedPaise !== due.get(row.due) || revision.recipientId !== s.terms.recipientId ||
+            row.retainedPaise !== (revision.recipientId === null ? revision.estimatedPaise : 0)) return false;
+        unusedDiscards.delete(row.id);
         due.delete(row.due);
       }
       balance += row.retainedPaise;
@@ -353,13 +362,14 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
     if (!tx.fd || !movement(tx)) return false;
     const history = tx.fd.history;
     if (history !== undefined && (!Array.isArray(history) || !history.every(({ date, previous, fundingTerms }) =>
-      (fundingTerms === undefined || terms(fundingTerms)) &&
+      (tx.fd?.kind === 'funding' || tx.fd?.kind === 'renewal'
+        ? fundingTerms !== undefined && terms(fundingTerms) : fundingTerms === undefined) &&
       validDate(date) && validateTransaction(previous, accountIds) && previous.id === tx.id &&
       validTimestamp(previous.createdAt) && validTimestamp(previous.updatedAt) &&
       previous.fd && previous.fd.kind === tx.fd?.kind && previous.fd.depositId === tx.fd.depositId &&
       previous.fd.history === undefined && previous.fd.reversedOn === undefined && movement(previous, true)))) return false;
   }
-  return safeBalances(state) && transactions.every(tx => !tx.fd?.reversedOn || reversals.has(tx.id));
+  return !unusedDiscards.size && safeBalances(state) && transactions.every(tx => !tx.fd?.reversedOn || reversals.has(tx.id));
 }
 
 function validateModeList(value: unknown, fieldName: string): string | null {

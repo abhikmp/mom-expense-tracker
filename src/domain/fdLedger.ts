@@ -134,6 +134,7 @@ function postPayments(
 
   for (const deposit of deposits) {
     if (deposit.closedOn) continue;
+    for (const discarded of deposit.discardedPayments ?? []) recorded.add(discarded.id);
     let remaining = retainedCoverage?.amountPaise ?? 0;
     const { recipientId } = deposit.terms;
     const accountId = recipientId ?? deposit.accountId;

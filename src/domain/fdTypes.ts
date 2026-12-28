@@ -16,6 +16,12 @@ export interface FdDeposit {
   principalPaise: number;
   terms: FdTerms;
   fundingId: string;
+  // Removed automatic credits referenced by settlement snapshots. Never posted as live payments.
+  discardedPayments?: {
+    id: string;
+    due: string;
+    revisions: { date: string; estimatedPaise: number; recipientId: string | null }[];
+  }[];
   closedOn?: string;
   settlementId?: string;
   successorId?: string;

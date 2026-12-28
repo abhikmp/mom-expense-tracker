@@ -274,8 +274,18 @@ function untouched(p: FdPayment) {
   return p.status === 'scheduled' && p.history.every(h => h.recalculated) && !p.manual;
 }
 
-function discardScheduled(state: FdState, p: FdPayment) {
+function discardScheduled(state: FdState, d: FdDeposit, p: FdPayment, today: string) {
   check(!p.openingAllocation, 'Review allocated payment first');
+  // Each revision ends at recalculation or removal. Keep only the evidence
+  // needed to resolve earlier snapshots, outside the live passbook.
+  const referenced = state.transactions.some(({ fd }) => fd?.depositId === d.id &&
+    (fd.settlement?.payments.some(row => row.id === p.id) ||
+      fd.history?.some(h => h.previous.fd?.settlement?.payments.some(row => row.id === p.id))));
+  if (referenced) {
+    const revisions = [...p.history, { ...p, date: today }]
+      .map(({ date, estimatedPaise, recipientId }) => ({ date, estimatedPaise, recipientId }));
+    (d.discardedPayments ??= []).push({ id: p.id, due: p.due, revisions });
+  }
   removeCredit(state, p);
   state.payments.splice(state.payments.indexOf(p), 1);
 }
@@ -318,7 +328,7 @@ function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, c
   for (const p of payments.filter(p => !reviewed.includes(p))) {
     const credit = credits.get(p.due);
     if (!credit && p.openingAllocation) unresolved.push(p.id);
-    else if (!credit) discardScheduled(state, p);
+    else if (!credit) discardScheduled(state, d, p, today);
     else if (credit.estimatedPaise !== p.estimatedPaise || p.recipientId !== d.terms.recipientId ||
       (p.transactionId && record(state.transactions, p.transactionId).accountId !== (p.recipientId ?? d.accountId))) {
       remember(p, today, true);
