@@ -1,3 +1,4 @@
+import type { AccountEffect } from './fdTypes';
 import type {
   AppSettings,
   BankAccount,
@@ -5,6 +6,13 @@ import type {
   FilterState,
   Transaction,
 } from './types';
+
+export function effects(tx: Transaction): AccountEffect[] {
+  return tx.fd?.effects ?? [{
+    accountId: tx.accountId,
+    deltaPaise: tx.direction === 'incoming' ? tx.amountPaise : -tx.amountPaise,
+  }];
+}
 
 const MS_PER_DAY = 86_400_000;
 const BACKUP_REMINDER_CHANGES_THRESHOLD = 25;
@@ -19,8 +27,9 @@ export function computeNetTransactionsPaise(
 ): number {
   let net = 0;
   for (const tx of transactions) {
-    if (tx.accountId !== accountId) continue;
-    net += tx.direction === 'incoming' ? tx.amountPaise : -tx.amountPaise;
+    for (const effect of effects(tx)) {
+      if (effect.accountId === accountId) net += effect.deltaPaise;
+    }
   }
   return net;
 }
