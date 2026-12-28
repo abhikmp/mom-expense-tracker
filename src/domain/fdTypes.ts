@@ -20,6 +20,7 @@ export interface FdDeposit {
   discardedPayments?: {
     id: string;
     due: string;
+    reclosureId?: string;
     revisions: { date: string; estimatedPaise: number; recipientId: string | null }[];
   }[];
   closedOn?: string;

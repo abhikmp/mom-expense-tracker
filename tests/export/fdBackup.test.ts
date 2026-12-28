@@ -366,6 +366,9 @@ it('restores October discarded at September reclosure before a principal correct
     date: '2026-09-01', amountPaise: 5000000, destinationId: savings.id }] }, today).next;
   expect(reclosed.deposits[0].settlementId).not.toBe(settlementId);
   expect(valid(reclosed)).toBe(true);
+  const unlinked = structuredClone(reclosed);
+  delete unlinked.deposits[0].discardedPayments![0].reclosureId;
+  expect(valid(unlinked)).toBe(false);
   const corrected = review(reclosed, { type: 'correct', depositId: retained.id,
     replacement: { principalPaise: 4900000 } }, '2026-10-02').next;
   const db = await openAppDb('reclosed-funding-round-trip');
@@ -378,6 +381,43 @@ it('restores October discarded at September reclosure before a principal correct
   } finally {
     db.close();
   }
+});
+
+function repeatedClosure() {
+  const close = (state: FdState, date: string) => review(state, { type: 'closeEarly',
+    settlements: [{ depositId: retained.id, date, amountPaise: 5000000, destinationId: savings.id }] }, today).next;
+  const reverse = (state: FdState) => review(state, { type: 'reverse',
+    settlementId: state.deposits[0].settlementId! }, today).next;
+  const september = close(posted, '2026-09-01');
+  const october = close(reverse(september), today);
+  const corrected = review(reverse(october), { type: 'correct', depositId: retained.id,
+    replacement: { principalPaise: 4900000 } }, today).next;
+  return { state: close(corrected, '2026-09-01'), firstId: september.deposits[0].settlementId! };
+}
+
+it('restores October recalculated between two same-day September closures', async () => {
+  const { state } = repeatedClosure();
+  const db = await openAppDb('repeated-same-day-closure');
+  try {
+    const restored = await restoreBackupAtomic(db, JSON.parse(JSON.stringify(backup(state))));
+    expect(restored.deposits[0].discardedPayments).toMatchObject([{ due: today,
+      reclosureId: state.deposits[0].settlementId,
+      revisions: [{ estimatedPaise: 30000 }, { estimatedPaise: 29400 }] }]);
+    expect(restored.payments).toHaveLength(5);
+  } finally {
+    db.close();
+  }
+});
+
+it('rejects an earlier, missing or unknown reclosure even with matching dates', () => {
+  const { state, firstId } = repeatedClosure();
+  const discarded = state.deposits[0].discardedPayments![0];
+  discarded.reclosureId = firstId;
+  expect(valid(state)).toBe(false);
+  delete discarded.reclosureId;
+  expect(valid(state)).toBe(false);
+  discarded.reclosureId = 'unknown';
+  expect(valid(state)).toBe(false);
 });
 
 it('requires the discarded October credit for the previous closure date only', () => {

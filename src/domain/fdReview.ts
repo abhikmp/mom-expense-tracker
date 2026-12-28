@@ -225,8 +225,13 @@ function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, 
   check(!d.closedOn && !d.settlementId, 'Already settled');
   const date = settlementDate(d, input.date ?? today, today, early);
   if (!early) check(maturities(state, today).includes(d), 'Not mature');
+  const base = 'settlement-' + d.id;
+  let id = base;
+  if (!renewal) {
+    for (let n = 1; state.transactions.some(tx => tx.id === id); n++) id = base + '-' + n;
+  }
   if (early) {
-    recalculate(draft, d, input.matches, date);
+    recalculate(draft, d, input.matches, date, id);
     if (draft.unresolved.length) return;
   } else postForDeposit(state, d, date);
   const balance = held(draft, d, date);
@@ -235,7 +240,6 @@ function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, 
   check(early || value === balance, 'Settlement balance has changed');
   const destination = input.destinationId;
   const timestamp = today + 'T00:00:00';
-  let id = 'settlement-' + d.id;
   if (renewal) {
     check(!early && !renewal.sourceId && !renewal.existingFd && !renewal.retainedPaise &&
       !renewal.includedInterest && renewal.deposit.accountId === destination, 'Invalid renewal');
@@ -247,8 +251,6 @@ function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, 
     id = deposit.fundingId;
   } else {
     activeSavings(state.accounts, destination);
-    const base = id;
-    for (let n = 1; state.transactions.some(tx => tx.id === id); n++) id = base + '-' + n;
   }
   d.closedOn = date;
   d.settlementId = id;
@@ -274,7 +276,7 @@ function untouched(p: FdPayment) {
   return p.status === 'scheduled' && p.history.every(h => h.recalculated) && !p.manual;
 }
 
-function discardScheduled(state: FdState, d: FdDeposit, p: FdPayment, today: string) {
+function discardScheduled(state: FdState, d: FdDeposit, p: FdPayment, today: string, reclosureId?: string) {
   check(!p.openingAllocation, 'Review allocated payment first');
   // Each revision ends at recalculation or removal. Keep only the evidence
   // needed to resolve earlier snapshots, outside the live passbook.
@@ -284,13 +286,14 @@ function discardScheduled(state: FdState, d: FdDeposit, p: FdPayment, today: str
   if (referenced) {
     const revisions = [...p.history, { ...p, date: today }]
       .map(({ date, estimatedPaise, recipientId }) => ({ date, estimatedPaise, recipientId }));
-    (d.discardedPayments ??= []).push({ id: p.id, due: p.due, revisions });
+    (d.discardedPayments ??= []).push({ id: p.id, due: p.due, revisions, ...(reclosureId && { reclosureId }) });
   }
   removeCredit(state, p);
   state.payments.splice(state.payments.indexOf(p), 1);
 }
 
-function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, cutoff = d.closedOn ?? draft.today) {
+function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {},
+  cutoff = d.closedOn ?? draft.today, reclosureId?: string) {
   const { state, today, unresolved } = draft;
   dateInRange(d.start, '0000-01-01', cutoff);
   const credits = new Map(schedule(d).filter(c => c.due <= cutoff).map(c => [c.due, c]));
@@ -328,7 +331,7 @@ function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, c
   for (const p of payments.filter(p => !reviewed.includes(p))) {
     const credit = credits.get(p.due);
     if (!credit && p.openingAllocation) unresolved.push(p.id);
-    else if (!credit) discardScheduled(state, d, p, today);
+    else if (!credit) discardScheduled(state, d, p, today, reclosureId);
     else if (credit.estimatedPaise !== p.estimatedPaise || p.recipientId !== d.terms.recipientId ||
       (p.transactionId && record(state.transactions, p.transactionId).accountId !== (p.recipientId ?? d.accountId))) {
       remember(p, today, true);

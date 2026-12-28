@@ -286,17 +286,16 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
       // Reclosing after reversal creates a new transaction. Its first snapshot
       // fixes the funding revision at which the earlier cutoff removed this credit.
       let reclosureRevision: number | undefined;
-      if (!next && fd.reversedOn && fd.reversedOn <= removedOn) {
-        for (const t of transactions) {
-          const first = t.fd?.history?.[0]?.previous ?? t;
-          const snapshot = first.fd?.settlement;
-          if (t.id !== tx.id && first.fd?.depositId === d.id && first.fd.early &&
-              first.createdAt.slice(0, 10) === removedOn && snapshot &&
-              snapshot.fundingRevision >= fundingRevision && snapshot.fundingRevision <= history.length &&
-              !snapshot.payments.some(row => row.id === p.id) && (first.date < p.due || displaced())) {
-            reclosureRevision = Math.min(reclosureRevision ?? history.length, snapshot.fundingRevision);
-          }
-        }
+      if (!continued && p.reclosureId !== undefined) {
+        if (next || !fd.reversedOn || fd.reversedOn > removedOn || p.reclosureId === tx.id) return false;
+        const target = movements.get(p.reclosureId);
+        const first = target?.fd?.history?.[0]?.previous ?? target;
+        const snapshot = first?.fd?.settlement;
+        if (first?.fd?.kind !== 'withdrawal' || first.fd.depositId !== d.id || !first.fd.early ||
+            first.createdAt.slice(0, 10) !== removedOn || !snapshot ||
+            snapshot.fundingRevision < fundingRevision || snapshot.fundingRevision > history.length ||
+            snapshot.payments.some(row => row.id === p.id) || (first.date >= p.due && !displaced())) return false;
+        reclosureRevision = snapshot.fundingRevision;
       }
       const limit = after?.fundingRevision ?? reclosureRevision ?? history.length;
       for (let i = fundingRevision; i < limit; i++) {
@@ -309,7 +308,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
           schedules.set(i, new Map(revised.map(c => [c.due, c.estimatedPaise])));
         }
         const estimate = schedules.get(i)!.get(p.due);
-        const endsHere = !continued && revision === last && change.date === removedOn;
+        const endsHere = !continued && reclosureRevision === undefined && revision === last && change.date === removedOn;
         if (estimate === undefined) return endsHere;
         if (endsHere && displaced()) return true;
         const old = p.revisions[revision];
