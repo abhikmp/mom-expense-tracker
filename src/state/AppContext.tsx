@@ -167,6 +167,7 @@ const INITIAL_FILTERS: FilterState = {
   categoryId: 'all',
 };
 
+const STORAGE_REFRESH_ERROR = 'Could not refresh on-device data. Please reload to try again.';
 const STORAGE_OPEN_ERROR =
   'Could not open on-device storage. Please make sure browser storage is allowed and reload.';
 
@@ -278,12 +279,23 @@ export function AppProvider({
         throw new Error('AppProvider unmounted before DB initialization completed.');
       }
       dbRef.current = db;
-      const [loaded, loadedSecurity, loadedThrottle] = await Promise.all([
-        loadAppState(db, getTodayLocalISO()),
+      const [loadedSecurity, loadedThrottle] = await Promise.all([
         loadSecurityRecord(db),
         loadSecurityThrottle(db),
       ]);
-      if (!cancelled) {
+      if (cancelled) return db;
+      securityRecordRef.current = loadedSecurity;
+      setSecurityRecord(loadedSecurity);
+      updateUnlocked(false);
+      setPinModalMode(null);
+      applyThrottleState(loadedThrottle);
+
+      const loaded = await loadAppState(db, getTodayLocalISO()).catch(() => null);
+      if (!cancelled && !loaded) {
+        setStorageError(STORAGE_REFRESH_ERROR);
+        setLoading(false);
+      }
+      if (!cancelled && loaded) {
         dataEpochRef.current = loaded.dataEpoch;
         setDataEpoch(loaded.dataEpoch);
         setAccounts(loaded.accounts);
@@ -296,11 +308,6 @@ export function AppProvider({
             ? { ...loaded.settings, theme: prev.theme }
             : loaded.settings
         );
-        securityRecordRef.current = loadedSecurity;
-        setSecurityRecord(loadedSecurity);
-        updateUnlocked(false);
-        setPinModalMode(null);
-        applyThrottleState(loadedThrottle);
         setStorageError(null);
         setLoading(false);
       }
@@ -543,29 +550,8 @@ export function AppProvider({
       const current = securityRecordRef.current;
       const epochChanged = latestEpoch !== dataEpochRef.current;
 
-      if (epochChanged || forceDataReload || resume) {
-        const loaded = await loadAppState(db, getTodayLocalISO());
-        if (loaded.dataEpoch !== dataEpochRef.current) {
-          applyCrossTabDataSync(loaded);
-        } else {
-          applyDataRefresh(loaded, forceDataReload || current?.updatedAt !== latest?.updatedAt);
-        }
-        if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
-      }
-
-      if (!latest) {
-        if (current !== null) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          updateUnlocked(false);
-          backgroundedAtRef.current = null;
-          setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
-        }
-        applyThrottleState(latestThrottle);
-        return null;
-      }
-
-      if (!current || current.updatedAt !== latest.updatedAt) {
+      // Enforce a new lock before catch-up can fail. Keep an old lock until reset data loads.
+      if (latest && (!current || current.updatedAt !== latest.updatedAt)) {
         pendingUndoEpochRef.current += 1;
         securityRecordRef.current = latest;
         setSecurityRecord(latest);
@@ -584,25 +570,49 @@ export function AppProvider({
       }
 
       applyThrottleState(latestThrottle);
+      if (epochChanged || forceDataReload || resume) {
+        const loaded = await loadAppState(db, getTodayLocalISO());
+        if (loaded.dataEpoch !== dataEpochRef.current) {
+          applyCrossTabDataSync(loaded);
+        } else {
+          applyDataRefresh(loaded, forceDataReload || current?.updatedAt !== latest?.updatedAt);
+        }
+        setStorageError(null);
+        if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
+      }
+
+      if (!latest && current !== null) {
+        securityRecordRef.current = null;
+        setSecurityRecord(null);
+        updateUnlocked(false);
+        backgroundedAtRef.current = null;
+        setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+      }
       return latest;
     },
     [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, updateUnlocked]
   );
 
   useEffect(() => {
+    const sync = (reload: boolean) => {
+      void syncSecurityFromDb(false, reload).catch(() => {
+        updateUnlocked(false);
+        setStorageError(STORAGE_REFRESH_ERROR);
+      });
+    };
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(channelName);
       broadcastChannelRef.current = channel;
       channel.onmessage = event => {
-        void syncSecurityFromDb(false, event.data?.type === 'fd-changed').catch(() => {});
+        sync(event.data?.type === 'fd-changed');
       };
     }
 
     let midnight: number;
     const handleFocus = () => {
-      void syncSecurityFromDb(false, true).catch(() => {});
+      sync(true);
       scheduleMidnight();
     };
     function scheduleMidnight() {
@@ -630,7 +640,7 @@ export function AppProvider({
         }
       }
     };
-  }, [dbName, syncSecurityFromDb]);
+  }, [dbName, syncSecurityFromDb, updateUnlocked]);
 
   useEffect(() => {
     const trackHidden = () => {

@@ -3,13 +3,14 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { AppProvider, useApp } from '../../src/state/AppContext';
 import { openDB } from 'idb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { hashSecret } from '../../src/security/crypto';
 import { review } from '../../src/domain/fdReview';
 import type { FdCommand } from '../../src/domain/fdTypes';
 import { annual50k, sixPayments } from '../domain/fdFixtures';
 import {
   applyFdAtomic, clearAllDataAtomic, createTransactionAtomic, deleteTransactionAtomic,
   loadAppState, openAppDb, restoreBackupAtomic, restoreStateAtomic, restoreDeletedTransactionAtomic,
-  saveAccount, softDeleteAccountAtomic, StaleDataError, updateTransactionAtomic,
+  saveAccount, saveSecurityRecord, softDeleteAccountAtomic, StaleDataError, updateTransactionAtomic,
 } from '../../src/storage/db';
 
 const savings = { id: 'savings', name: 'Savings', startingBalancePaise: 5_000_000,
@@ -71,16 +72,19 @@ it('serializes catch-up and withdrawal across connections without counting retri
     applyFdAtomic(conn, settle, due, epoch, revision)));
   expect(settlementResults.filter(r => r.status === 'fulfilled')).toHaveLength(1);
   expect(settlementResults.find(r => r.status === 'rejected')?.reason).toBeInstanceOf(StaleDataError);
-  expect((await loadAppState(other)).settings.changesSinceLastBackup).toBe(3);
+  const settled = await loadAppState(other);
+  const withdrawals = settled.transactions.filter(t => t.fd?.kind === 'withdrawal');
+  expect(withdrawals).toHaveLength(1);
+  expect(withdrawals[0].amountPaise).toBe(5_350_000);
+  expect(settled.deposits).toMatchObject([
+    { id: annual50k.id, closedOn: due, settlementId: withdrawals[0].id },
+  ]);
+  expect(settled.settings.changesSinceLastBackup).toBe(3);
 });
 
 it('rolls back earlier writes on a late settings failure', async () => {
   const beforeFailedWrite = await loadAppState(db);
-  const put = IDBObjectStore.prototype.put;
-  vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value) {
-    if (this.name === 'settings') throw new Error('settings failure');
-    return put.call(this, value);
-  });
+  failSettingsWrite();
   await expect(applyFdAtomic(db, funding, due, epoch)).rejects.toThrow('settings failure');
   const afterFailedWrite = await loadAppState(other);
   expect(afterFailedWrite).toEqual(beforeFailedWrite);
@@ -187,22 +191,18 @@ it('refreshes stale previews and posts silently at load, midnight and resume', a
   await applyFdAtomic(db, { type: 'fund', input: { deposit: sixPayments,
     newAccount: { ...fd, fd: sixPayments.terms } } }, start, epoch);
   const { result, unmount } = mountProvider();
-  async function flush() {
-    await act(async () => {
-      await new Promise<void>(resolve => setImmediate(resolve));
-      await loadAppState(db);
-      await loadAppState(db);
+  async function waitForPayments(count: number) {
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise<void>(resolve => setImmediate(resolve)); });
+      expect(result.current.payments).toHaveLength(count);
     });
   }
-  await flush();
-  expect(result.current.payments).toHaveLength(1);
+  await waitForPayments(1);
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-  await flush();
-  expect(result.current.payments).toHaveLength(2);
+  await waitForPayments(2);
   vi.setSystemTime(new Date(2026, 9, 1));
   window.dispatchEvent(new Event('focus'));
-  await flush();
-  expect(result.current.payments).toHaveLength(6);
+  await waitForPayments(6);
   expect(result.current.statusToast).toBeNull();
   const preview = result.current.previewFd(catchUp);
   await saveAccount(other, { ...savings, name: 'New name' });
@@ -210,6 +210,64 @@ it('refreshes stale previews and posts silently at load, midnight and resume', a
     await expect(result.current.commitFd(catchUp, preview.revision)).rejects.toBeInstanceOf(StaleDataError);
   });
   expect(result.current.accounts.map(a => a.name)).toContain('New name');
+  unmount();
+});
+
+async function savePin(pin: string) {
+  await saveSecurityRecord(other, {
+    key: 'lock', pinHash: await hashSecret(pin), masterPasswordHash: await hashSecret('test-password'),
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+function failSettingsWrite() {
+  const put = IDBObjectStore.prototype.put;
+  return vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value) {
+    if (this.name === 'settings') throw new Error('settings failure');
+    return put.call(this, value);
+  });
+}
+
+it('starts locked and reports failed catch-up even when initialization cannot write', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2027, 3, 1));
+  await applyFdAtomic(db, funding, start, epoch);
+  await savePin('1234');
+  failSettingsWrite();
+  const { result, unmount } = mountProvider();
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(result.current.storageError).toBeTruthy();
+  expect(result.current.isLocked).toBe(true);
+  expect(() => result.current.previewFd(funding)).toThrow();
+  unmount();
+});
+
+it('locks on a changed PIN despite a failed resume write and retries silently', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 3, 1));
+  await applyFdAtomic(db, funding, start, epoch);
+  await savePin('1234');
+  const { result, unmount } = mountProvider();
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  await act(async () => { await result.current.verifyPinAndUnlock('1234'); });
+  expect(result.current.isUnlocked).toBe(true);
+  act(() => result.current.openBankHistory(savings.id));
+  expect(result.current.view).toBe('bank-tx');
+  vi.setSystemTime(new Date(2027, 3, 1));
+  await savePin('5678');
+  const failure = failSettingsWrite();
+  window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(result.current.isLocked).toBe(true));
+  await waitFor(() => expect(result.current.storageError).toBeTruthy());
+  expect(result.current.view).toBe('home');
+  expect(() => result.current.previewFd(catchUp)).toThrow();
+  expect((await loadAppState(other)).payments).toHaveLength(0);
+  failure.mockRestore();
+  window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(result.current.payments).toHaveLength(1));
+  expect(result.current.isLocked).toBe(true);
+  expect(result.current.storageError).toBeNull();
+  expect(result.current.statusToast).toBeNull();
   unmount();
 });
 
