@@ -327,3 +327,63 @@ it('isolates a retained payment correction from the renewal and all successor re
   expect(revised.warnings).toContain('Review settlement');
   expect(downstream(revised.next)).toEqual(before);
 });
+
+it.each(['pending', 'unpaid'] as const)('validates replacement recipients for %s without losing archived history', status => {
+  const state = structuredClone(initial);
+  state.accounts[0].archived = true;
+  const command = { ...pending, status };
+  expect(review(state, command, today).next.payments[0].recipientId).toBe(savings.id);
+  expect(() => review(state, { ...command, recipientId: 'missing' }, today)).toThrow(/Savings/);
+  expect(() => review(state, { ...command, recipientId: 'fd' }, today)).toThrow(/Savings/);
+});
+
+it.each(['2027-05-10', 'separate'])('moves reviewed retained interest only after explicit renewal approval (%s)', match => {
+  const state = review(matured, renew, later).next;
+  state.accounts.push({ ...state.accounts[2], id: 'other', name: 'Other' });
+  const { id, transactionId } = state.payments[1];
+  const paid = review(state, { ...confirm, paymentId: id, actualDate: '2027-05-12' }, later).next;
+  const command = { type: 'correct', settlementId: paid.deposits[0].settlementId!,
+    replacement: { destinationId: 'other' } } as const;
+  expect(review(paid, command, later)).toMatchObject({ unresolved: [id], next: paid, changes: [] });
+  const result = review(paid, { ...command, matches: { [id]: match } }, later);
+  expect(result.unresolved).toEqual([]);
+  expect(result.next.payments.find(p => p.id === id)).toMatchObject({ transactionId, status: 'confirmed',
+    actualPaise: 30000, actualDate: '2027-05-12', separate: match === 'separate' });
+  expect(result.next.transactions.filter(t => t.id === transactionId)).toMatchObject([{
+    accountId: 'other', amountPaise: 30000, date: '2027-05-12', fd: { paymentId: id,
+      effects: [{ accountId: 'other', deltaPaise: 30000 }], history: [{ previous: { accountId: 'new' } }] },
+  }]);
+  expect(computeAccountBalancePaise(result.next.accounts[2], result.next.transactions)).toBe(0);
+});
+
+it.each(['2026-04-25', '2026-05-02'])('requires Savings for a retained receipt after %s closure', date => {
+  const now = '2026-05-05';
+  const state = postDue(fund(empty(monthly50k), { deposit: monthly50k }, now), now);
+  const id = state.payments[0].id;
+  const receipt = { ...confirm, paymentId: id, actualDate: now };
+  const paid = review(state, receipt, now).next;
+  const entry = { ...close.settlements[0], depositId: monthly50k.id, date };
+  const matches = date < today ? { [id]: 'separate' } : undefined;
+  const command = { type: 'closeEarly', settlements: [{ ...entry, matches }] } as const;
+  const blocked = review(paid, command, now);
+  expect(blocked.unresolved).toEqual([id]);
+  expect(blocked.next).toEqual(paid);
+  const redirected = review(paid, { ...receipt, recipientId: savings.id }, now).next;
+  const result = review(redirected, command, now);
+  expect(result.unresolved).toEqual([]);
+  expect(result.next.transactions.at(-1)?.fd).toMatchObject({ differencePaise: -100000,
+    effects: [{ accountId: 'fd', deltaPaise: -5000000 }, { accountId: savings.id, deltaPaise: 4900000 }] });
+  expect(savingsDelta(result.next)).toBe(4930000);
+  expect(result.next.payments[0]).toMatchObject({ id, actualDate: now, actualPaise: 30000, recipientId: savings.id });
+  const retired = review(paid, { type: 'closeEarly', settlements: [{ ...entry, matches: { [id]: 'unpaid' } }] }, now);
+  expect(retired.next.payments[0].status).toBe('unpaid');
+  expect(retired.next.transactions.at(-1)?.fd?.differencePaise).toBe(-100000);
+});
+
+it('earns nothing in the ten days between 1 April maturity and 11 April renewal', () => {
+  const state = review(matured, { ...renew, date: '2027-04-11' }, '2027-06-11').next;
+  expect(state.deposits[1]).toMatchObject({ start: '2027-04-11', principalPaise: 5350000 });
+  expect(state.payments.map(p => [p.due, p.estimatedPaise])).toEqual([
+    ['2027-04-01', 350000], ['2027-05-11', 31208], ['2027-06-11', 31208],
+  ]);
+});

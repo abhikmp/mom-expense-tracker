@@ -149,13 +149,12 @@ function editPayment(draft: Draft, cmd: Command<'payment' | 'link' | 'unlink'>) 
     check(received || !cmd.included, 'Invalid inclusion');
     const recipient = cmd.recipientId === undefined ? p.recipientId : cmd.recipientId;
     const date = cmd.actualDate ?? p.actualDate ?? p.due;
-    if (received || cmd.status === 'scheduled') {
-      if (recipient !== null) activeSavings(state.accounts, recipient);
-      else if (d.closedOn) {
-        const retained = p.recipientId === null && (p.transactionId || p.openingAllocation);
-        const historical = cmd.included && (p.status === 'included' || p.included);
-        if ((!retained && !historical) || date > d.closedOn) return unresolved.push(p.id);
-      }
+    const crediting = received || cmd.status === 'scheduled';
+    if (recipient !== null && (crediting || recipient !== p.recipientId)) activeSavings(state.accounts, recipient);
+    if (crediting && recipient === null && d.closedOn) {
+      const retained = p.recipientId === null && (p.transactionId || p.openingAllocation);
+      const historical = cmd.included && (p.status === 'included' || p.included);
+      if ((!retained && !historical) || date > d.closedOn) return unresolved.push(p.id);
     }
     remember(p, today);
     p.status = cmd.status;
@@ -173,11 +172,24 @@ function editPayment(draft: Draft, cmd: Command<'payment' | 'link' | 'unlink'>) 
   writeCredit(draft, d, p);
 }
 
-function held(state: FdState, d: FdDeposit) {
+function held(draft: Draft, d: FdDeposit, date: string) {
+  const { state, unresolved } = draft;
+  // A retained opening share may predate the actual receipt it covers.
+  for (const p of state.payments) {
+    if (p.depositId === d.id && p.openingAllocation && (p.actualDate ?? p.due) > date) {
+      unresolved.push(p.id);
+    }
+  }
   let total = d.principalPaise;
   for (const tx of state.transactions) {
     if (tx.fd?.depositId !== d.id || tx.fd.kind !== 'interest') continue;
-    for (const effect of effects(tx)) if (effect.accountId === d.accountId) total += effect.deltaPaise;
+    for (const effect of effects(tx)) {
+      if (effect.accountId !== d.accountId) continue;
+      if (tx.date > date) {
+        const id = tx.fd.paymentId ?? tx.id;
+        if (!unresolved.includes(id)) unresolved.push(id);
+      } else total += effect.deltaPaise;
+    }
   }
   return amount(total);
 }
@@ -199,7 +211,8 @@ function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, 
     recalculate(draft, d, input.matches, date);
     if (draft.unresolved.length) return;
   } else postForDeposit(state, d, date);
-  const balance = held(state, d);
+  const balance = held(draft, d, date);
+  if (draft.unresolved.length) return;
   const value = amount(input.amountPaise);
   check(early || value === balance, 'Settlement balance has changed');
   const destination = input.destinationId;
@@ -260,14 +273,15 @@ function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, c
   // Reserve reviewed dates first. A moved payment can displace an automatic one.
   for (const p of reviewed) {
     const match = Object.hasOwn(matches, p.id) ? matches[p.id] : undefined;
-    if (match === 'unpaid' && p.due > cutoff) {
+    if (match === 'unpaid' && (p.due > cutoff || (p.actualDate && p.actualDate > cutoff))) {
       // Manual receipts need an explicit unlink decision before removing a credit.
       if (p.manual) {
         unresolved.push(p.id);
         continue;
       }
       editPayment(draft, { type: 'payment', paymentId: p.id, status: 'unpaid', included: false });
-      p.separate = true;
+      p.separate = p.separate || p.due > cutoff;
+      if (!p.separate) credits.delete(p.due);
       continue;
     }
     if (p.separate && match === undefined) continue;
@@ -356,7 +370,21 @@ function correctSettlement(draft: Draft, cmd: Extract<Command<'correct'>, { sett
       check(!successor.closedOn, 'Review downstream settlement first');
       const retained = state.payments.filter(p => p.depositId === successor.id && !untouched(p) &&
         p.recipientId === null && p.transactionId);
-      if (retained.length) return draft.unresolved.push(...retained.map(p => p.id));
+      for (const p of retained) {
+        if (!Object.hasOwn(cmd.matches ?? {}, p.id) || typeof cmd.matches?.[p.id] !== 'string') {
+          draft.unresolved.push(p.id);
+          continue;
+        }
+        // Keep the linked movement and its actual amount. Recalculation below
+        // validates the date or separate decision before exposing the preview.
+        const credit = record(state.transactions, p.transactionId!);
+        check(credit.fd?.kind === 'interest' && credit.fd.paymentId === p.id &&
+          credit.fd.depositId === successor.id && credit.accountId === successor.accountId, 'Stale payment link');
+        rememberMovement(credit, today);
+        credit.accountId = destination;
+        credit.fd.effects = credit.fd.effects.map(effect => ({ ...effect, accountId: destination }));
+      }
+      if (draft.unresolved.length) return;
       const account = record(state.accounts, destination);
       check(account.fd && !account.archived && !account.deleted, 'Active FD required');
       if (account.fd.recipientId !== null) activeSavings(state.accounts, account.fd.recipientId);
@@ -367,7 +395,8 @@ function correctSettlement(draft: Draft, cmd: Extract<Command<'correct'>, { sett
     successor.principalPaise = value;
     recalculate(draft, successor, cmd.matches);
   } else activeSavings(state.accounts, destination);
-  const balance = held(state, d);
+  const balance = held(draft, d, date);
+  if (draft.unresolved.length) return;
   d.closedOn = tx.date = date;
   tx.amountPaise = value;
   tx.note = change.note ?? tx.note;
