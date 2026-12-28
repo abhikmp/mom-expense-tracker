@@ -1,6 +1,6 @@
 import { computeAccountBalancePaise, effects } from './calculations';
 import { anniversary, schedule } from './fdInterest';
-import type { AccountEffect, FdDeposit, FdState } from './fdTypes';
+import type { AccountEffect, FdDeposit, FdPayment, FdState } from './fdTypes';
 import type { BankAccount, Transaction } from './types';
 
 export { effects };
@@ -97,10 +97,81 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
   if (state.transactions.some(tx => additions.some(entry => entry.id === tx.id))) {
     throw new Error('Duplicate funding transaction');
   }
-  return {
+  const funded = {
     ...state,
     accounts,
     deposits: [...state.deposits, deposit],
     transactions: [...state.transactions, ...additions],
+  };
+  return existingFd ? postPayments(funded, today, [deposit], input.includedInterest) : funded;
+}
+
+export function maturities(state: FdState, today: string): FdDeposit[] {
+  const date = anniversary(today, 0);
+  return state.deposits.filter(deposit =>
+    !deposit.closedOn && anniversary(deposit.start, deposit.terms.termMonths) <= date
+  );
+}
+
+export function postDue(state: FdState, today: string): FdState {
+  return postPayments(state, today, state.deposits);
+}
+
+function postPayments(state: FdState, today: string, deposits: FdDeposit[], included = false): FdState {
+  const date = anniversary(today, 0);
+  const recorded = new Set(state.payments.map(payment => payment.id));
+  const payments: FdPayment[] = [];
+  const transactions: Transaction[] = [];
+
+  for (const deposit of deposits) {
+    if (deposit.closedOn) continue;
+    const { recipientId } = deposit.terms;
+    const accountId = recipientId ?? deposit.accountId;
+    for (const credit of schedule(deposit)) {
+      if (credit.due > date) break;
+      const id = `fd-payment-${deposit.id}-${credit.due}`;
+      if (recorded.has(id)) continue;
+
+      const payment: FdPayment = {
+        ...credit,
+        id,
+        depositId: deposit.id,
+        recipientId,
+        status: included ? 'included' : 'scheduled',
+        history: [],
+      };
+      payments.push(payment);
+      if (included) continue;
+
+      payment.transactionId = `interest-${id}`;
+      transactions.push({
+        id: payment.transactionId,
+        type: 'deposit',
+        direction: 'incoming',
+        accountId,
+        amountPaise: credit.estimatedPaise,
+        date: credit.due,
+        createdAt: today + 'T00:00:00',
+        updatedAt: today + 'T00:00:00',
+        categoryId: null,
+        mode: 'FD',
+        note: '',
+        fd: {
+          depositId: deposit.id,
+          kind: 'interest',
+          paymentId: id,
+          effects: [{ accountId, deltaPaise: credit.estimatedPaise }],
+        },
+      });
+    }
+  }
+
+  if (!payments.length) return state;
+  payments.sort((a, b) => a.due.localeCompare(b.due));
+  transactions.sort((a, b) => a.date.localeCompare(b.date));
+  return {
+    ...state,
+    payments: [...state.payments, ...payments],
+    transactions: [...state.transactions, ...transactions],
   };
 }

@@ -4,10 +4,10 @@ import {
   computeNetTransactionsPaise,
   computeTotalActiveBalancePaise,
 } from '../../src/domain/calculations';
-import { accountHistory, fund } from '../../src/domain/fdLedger';
+import { accountHistory, fund, maturities, postDue } from '../../src/domain/fdLedger';
 import type { FdState } from '../../src/domain/fdTypes';
 import type { BankAccount, Transaction } from '../../src/domain/types';
-import { annual50k, october40k } from './fdFixtures';
+import { annual50k, october40k, sixPayments } from './fdFixtures';
 
 const today = '2026-12-28';
 const savings: BankAccount = {
@@ -88,4 +88,77 @@ it('checks account availability, names, principal and calendar dates', () => {
   expect(() => fund({ ...base, accounts: [savings] }, { deposit: annual50k, newAccount }, today)).toThrow();
   expect(() => fund(base, { deposit: { ...annual50k, start: '2026-02-30' } }, today)).toThrow();
   expect(() => fund(base, { deposit: { ...annual50k, principalPaise: 0 } }, today)).toThrow();
+});
+
+const monthly = { ...fd, fd: sixPayments.terms };
+const monthlyBase = { ...base, accounts: [savings, monthly] };
+const existing = { deposit: sixPayments, existingFd: true };
+
+function savingsDelta(state: FdState) {
+  return computeAccountBalancePaise(savings, state.transactions) - savings.startingBalancePaise;
+}
+
+it('catches up six monthly credits and limits inclusion to setup', () => {
+  const today = '2026-10-01';
+  const caughtUp = fund(monthlyBase, existing, today);
+  const included = fund(monthlyBase, { ...existing, includedInterest: true }, today);
+  expect(caughtUp.payments).toHaveLength(6)
+  expect(savingsDelta(caughtUp)).toBe(180000)
+  expect(savingsDelta(included)).toBe(0)
+  expect(included.payments.every(p => p.status === 'included')).toBe(true)
+  expect(postDue(caughtUp, today)).toEqual(caughtUp)
+  expect(savingsDelta(postDue(included, '2026-11-01'))).toBe(30000);
+});
+
+it('posts each annual deposit at its own maturity', () => {
+  const first = fund(base, { deposit: annual50k }, today);
+  const both = fund(first, { deposit: october40k }, today);
+  const april = postDue(both, '2027-04-01');
+  expect(april.payments.map(p => p.estimatedPaise)).toEqual([350000])
+  expect(maturities(april, '2027-04-01').map(d => d.id)).toEqual([annual50k.id])
+  const october = postDue(april, '2027-10-01');
+  expect(october.payments.map(p => p.estimatedPaise)).toEqual([350000, 280000])
+});
+
+it('preserves pending payments and stops at early closure', () => {
+  const today = '2026-05-01';
+  const opened = fund(monthlyBase, existing, today);
+  const pending: FdState = {
+    ...opened,
+    payments: [{ ...opened.payments[0], status: 'pending', transactionId: undefined }],
+    transactions: opened.transactions.filter(tx => tx.fd?.kind === 'funding'),
+  };
+  expect(postDue(pending, today)).toEqual(pending)
+  const closedEarly = { ...opened, deposits: [{ ...opened.deposits[0], closedOn: today }] };
+  expect(postDue(closedEarly, '2027-05-01')).toEqual(closedEarly)
+  expect(maturities(closedEarly, '2027-05-01')).toEqual([]);
+});
+
+it('counts retained opening interest once alongside included credits', () => {
+  const account = { ...monthly, fd: { ...sixPayments.terms, recipientId: null } };
+  const opened = fund({ ...base, accounts: [savings, account] }, {
+    ...existing, retainedPaise: 180000, includedInterest: true,
+  }, '2026-10-01');
+  const retainedOpeningBalancePaise = computeAccountBalancePaise(account, opened.transactions);
+  expect(retainedOpeningBalancePaise).toBe(5180000)
+  expect(opened.payments).toHaveLength(6);
+  expect(computeAccountBalancePaise(account, postDue(opened, '2026-11-01').transactions)).toBe(5210000);
+});
+
+it('caps historical payments and keeps a mature deposit outstanding', () => {
+  const today = '2027-05-01';
+  const existingMatured = fund(monthlyBase, existing, today);
+  expect(existingMatured.payments).toHaveLength(12)
+  expect(maturities(existingMatured, today)).toHaveLength(1)
+  expect(postDue(existingMatured, '2028-05-01')).toEqual(existingMatured);
+});
+
+it('interleaves credits across deposits in calendar order', () => {
+  const later = { ...october40k, start: '2026-04-15' };
+  const first = fund(monthlyBase, { deposit: later }, later.start);
+  const both = fund(first, { deposit: sixPayments }, later.start);
+  const posted = postDue(both, '2026-06-15');
+  const dates = ['2026-05-01', '2026-05-15', '2026-06-01', '2026-06-15'];
+  expect(posted.payments.map(p => p.due)).toEqual(dates);
+  expect(accountHistory(posted.transactions, savings.id).map(tx => tx.date)).toEqual(dates);
 });
