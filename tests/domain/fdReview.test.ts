@@ -250,3 +250,80 @@ it('adjusts a split payment without consuming another opening share', () => {
   expect(result.next.payments[1].history[0].openingAllocation?.amountPaise).toBe(10833);
   expect(result.next.payments[0]).toEqual(state.payments[0]);
 });
+
+it('posts the final partial interval when a corrected maturity moves past the old settlement', () => {
+  const settled = review(matured, { type: 'settle', depositId: annual50k.id, date: '2027-04-01',
+    destinationId: savings.id, amountPaise: 5350000 }, later).next;
+  const extended = review(settled, { type: 'correct', depositId: annual50k.id,
+    replacement: { terms: { ...annual50k.terms, termMonths: 13 } } }, later).next;
+  const settlementId = extended.deposits[0].settlementId!;
+  const revised = review(extended, { type: 'correct', settlementId, replacement: { date: '2027-05-01' } }, later);
+  expect(revised.next.payments.map(p => [p.due, p.estimatedPaise])).toEqual([
+    ['2027-04-01', 350000], ['2027-05-01', 29167],
+  ]);
+  expect(revised.next.transactions.find(t => t.id === settlementId)?.fd).toMatchObject({
+    differencePaise: -29167, effects: [{ accountId: 'fd', deltaPaise: -5379167 },
+      { accountId: savings.id, deltaPaise: 5350000 }],
+  });
+  expect(revised.changes).toEqual([]);
+});
+
+it.each(['pending', 'unpaid', 'confirmed'] as const)('resolves a later %s payment on backdated closure', status => {
+  const state = review(initial, { ...confirm, status }, today).next;
+  const entry = { depositId: monthly.id, date: '2026-04-25', amountPaise: 6000000, destinationId: savings.id };
+  const preview = (matches?: Record<string, string>) =>
+    review(state, { type: 'closeEarly', settlements: [{ ...entry, matches }] }, today);
+  expect(preview().unresolved).toEqual([paymentId]);
+  expect(preview().next).toEqual(state);
+  const kept = preview({ [paymentId]: 'separate' });
+  expect(kept.unresolved).toEqual([]);
+  expect(kept.next.deposits[0].closedOn).toBe(entry.date);
+  expect(kept.next.payments[0]).toMatchObject({ id: paymentId, status, separate: true });
+  expect(kept.next.payments[0].history.at(-1)?.status).toBe(status);
+  expect(deltaFrom(state)(kept.next)).toBe(6000000);
+  if (status === 'pending') expect(deltaFrom(kept.next)(review(kept.next, confirm, today).next)).toBe(30000);
+  const removed = preview({ [paymentId]: 'unpaid' });
+  expect(removed.unresolved).toEqual([]);
+  expect(removed.next.payments[0]).toMatchObject({ id: paymentId, status: 'unpaid', separate: true });
+  expect(removed.next.payments[0].history.at(-1)).toMatchObject({ status });
+  expect(savingsDelta(removed.next)).toBe(6000000);
+});
+
+it.each(['manual', 'included'] as const)('preserves the %s source on funding reversal', source => {
+  const manual = { ...initial.transactions[1], id: 'manual', fd: undefined };
+  const linked = review({ ...included, transactions: [...included.transactions, manual] },
+    { type: 'link', paymentId, transactionId: manual.id, source }, today).next;
+  const reversed = review(linked, { type: 'reverse', depositId: monthly.id }, today).next;
+  expect(savingsDelta(reversed)).toBe(source === 'manual' ? 33000 : 0);
+  expect(reversed.transactions.filter(t => t.id === manual.id)).toHaveLength(1);
+});
+
+it.each(['manual', 'included'] as const)('preserves the %s source when reversing a renewal', source => {
+  const date = '2027-05-10';
+  const state = review(matured, { ...renew, renewal: { deposit: { ...monthly, accountId: 'new' },
+    newAccount: { ...savings, id: 'new', name: 'New', fd: monthly.terms } } }, date).next;
+  const payment = state.payments.find(p => p.depositId === monthly.id)!;
+  const manual = { ...state.transactions.find(t => t.id === payment.transactionId)!, id: 'manual', fd: undefined };
+  const historical = review(state, { ...confirm, paymentId: payment.id, actualPaise: manual.amountPaise,
+    included: true }, date).next;
+  historical.transactions.push(manual);
+  const linked = review(historical, { type: 'link', paymentId: payment.id, transactionId: manual.id, source }, date).next;
+  const reversed = review(linked, { type: 'reverse', settlementId: state.deposits[0].settlementId! }, date).next;
+  expect(reversed.deposits[1].reversedOn).toBe(date);
+  expect(savingsDelta(reversed)).toBe(source === 'manual' ? manual.amountPaise : 0);
+  expect(reversed.transactions.filter(t => t.id === manual.id)).toHaveLength(1);
+});
+
+it('isolates a retained payment correction from the renewal and all successor records', () => {
+  const state = review(matured, renew, later).next;
+  const downstream = (s: FdState) => ({
+    deposit: s.deposits.find(d => d.id === monthly50k.id),
+    payments: s.payments.filter(p => p.depositId === monthly50k.id),
+    transactions: s.transactions.filter(t => t.fd?.depositId === monthly50k.id || t.id === state.deposits[0].settlementId),
+  });
+  const before = structuredClone(downstream(state));
+  const revised = review(state, { ...confirm, paymentId: state.payments[0].id, actualPaise: 340000 }, later);
+  expect(revised.changes).toEqual([{ accountId: 'fd', deltaPaise: -10000 }]);
+  expect(revised.warnings).toContain('Review settlement');
+  expect(downstream(revised.next)).toEqual(before);
+});

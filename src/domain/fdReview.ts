@@ -188,20 +188,17 @@ function settlementDate(d: FdDeposit, date: string, today: string, early: boolea
   return date;
 }
 
-function settle(draft: Draft, input: Settlement, early: boolean, renewal?: Command<'settle'>['renewal']) {
+function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, early: boolean,
+  renewal?: Command<'settle'>['renewal']) {
   const { state, today } = draft;
   const d = record(state.deposits, input.depositId);
   check(!d.closedOn && !d.settlementId, 'Already settled');
   const date = settlementDate(d, input.date ?? today, today, early);
   if (!early) check(maturities(state, today).includes(d), 'Not mature');
   if (early) {
-    for (const p of state.payments.filter(p => p.depositId === d.id && p.due > date)) {
-      if (!untouched(p) || p.openingAllocation) draft.unresolved.push(p.id);
-      else discardScheduled(state, p);
-    }
+    recalculate(draft, d, input.matches, date);
     if (draft.unresolved.length) return;
-  }
-  postForDeposit(state, d, date);
+  } else postForDeposit(state, d, date);
   const balance = held(state, d);
   const value = amount(input.amountPaise);
   check(early || value === balance, 'Settlement balance has changed');
@@ -252,9 +249,8 @@ function discardScheduled(state: FdState, p: FdPayment) {
   state.payments.splice(state.payments.indexOf(p), 1);
 }
 
-function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}) {
+function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, cutoff = d.closedOn ?? draft.today) {
   const { state, today, unresolved } = draft;
-  const cutoff = d.closedOn ?? today;
   dateInRange(d.start, '0000-01-01', cutoff);
   const credits = new Map(schedule(d).filter(c => c.due <= cutoff).map(c => [c.due, c]));
   const payments = state.payments.filter(p => p.depositId === d.id);
@@ -264,6 +260,16 @@ function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}) {
   // Reserve reviewed dates first. A moved payment can displace an automatic one.
   for (const p of reviewed) {
     const match = Object.hasOwn(matches, p.id) ? matches[p.id] : undefined;
+    if (match === 'unpaid' && p.due > cutoff) {
+      // Manual receipts need an explicit unlink decision before removing a credit.
+      if (p.manual) {
+        unresolved.push(p.id);
+        continue;
+      }
+      editPayment(draft, { type: 'payment', paymentId: p.id, status: 'unpaid', included: false });
+      p.separate = true;
+      continue;
+    }
     if (p.separate && match === undefined) continue;
     const due = match ?? p.due;
     if (due !== 'separate' && !credits.delete(due)) {
@@ -338,9 +344,10 @@ function correctSettlement(draft: Draft, cmd: Extract<Command<'correct'>, { sett
   if (!successor && !(d.closedOn !== date && fd.early)) {
     check(!Object.keys(cmd.matches ?? {}).length, 'Unexpected payment matches');
   }
-  if (d.closedOn !== date && fd.early) {
+  if (d.closedOn !== date) {
     d.closedOn = date;
-    recalculate(draft, d, cmd.matches);
+    // Renewal matches belong to the successor, which has its own schedule.
+    recalculate(draft, d, fd.early ? cmd.matches : undefined);
     if (draft.unresolved.length) return;
   }
   if (successor) {
@@ -391,7 +398,10 @@ function reverseDeposit(draft: Draft, d: FdDeposit) {
   check(!d.closedOn && !d.settlementId, 'Reverse settlement first');
   for (const p of state.payments.filter(p => p.depositId === d.id)) {
     remember(p, today);
-    if (p.manual) removeCredit(state, p);
+    // Detach ordinary manual receipts. Included receipts must keep their
+    // empty effects through reversal or they become fresh Savings credits.
+    if (p.manual && !p.included) removeCredit(state, p);
+    delete p.manual;
     p.status = 'unpaid';
     p.included = false;
     delete p.actualDate;

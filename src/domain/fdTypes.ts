@@ -83,7 +83,9 @@ export interface Settlement {
   note?: string;
 }
 
-export type PaymentMatches = Record<string, string>; // payment ID to revised due date or 'separate'
+// Map a payment ID to a revised due date, 'separate' to keep it, or
+// 'unpaid' to retire a post-closure credit while retaining its history.
+export type PaymentMatches = Record<string, string>;
 export type DepositReplacement = Partial<Pick<FdDeposit, 'principalPaise' | 'start' | 'terms'>>;
 export type SettlementReplacement = Partial<Pick<Settlement, 'date' | 'amountPaise' | 'destinationId' | 'note'>>;
 
@@ -95,7 +97,7 @@ export type FdCommand =
   | { type: 'link'; paymentId: string; transactionId: string; source?: 'manual' | 'included' }
   | { type: 'unlink'; paymentId: string; choice: 'separate' | 'pending' }
   | ({ type: 'settle'; renewal?: Funding } & Settlement)
-  | { type: 'closeEarly'; settlements: readonly Settlement[] }
+  | { type: 'closeEarly'; settlements: readonly (Settlement & { matches?: PaymentMatches })[] }
   | { type: 'correct'; depositId: string; replacement: DepositReplacement; matches?: PaymentMatches }
   | { type: 'correct'; settlementId: string; replacement: SettlementReplacement; matches?: PaymentMatches }
   | { type: 'delete'; depositId: string }
