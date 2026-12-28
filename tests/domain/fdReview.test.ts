@@ -387,3 +387,18 @@ it('earns nothing in the ten days between 1 April maturity and 11 April renewal'
     ['2027-04-01', 350000], ['2027-05-11', 31208], ['2027-06-11', 31208],
   ]);
 });
+
+it.each(['May', 'June'])('blocks competing claims on 1 June when %s is processed first', first => {
+  const now = '2026-06-05';
+  const state = postDue(fund(empty(monthly50k), { deposit: monthly50k }, now), now);
+  const [may, june] = state.payments;
+  const reviewed = review(state, { ...confirm, paymentId: may.id, actualDate: may.due }, now).next;
+  const paid = review(reviewed, { ...confirm, paymentId: june.id, actualDate: now }, now).next;
+  if (first === 'June') paid.payments.reverse();
+  const matches = { [may.id]: june.due, [june.id]: 'unpaid' };
+  const entry = { ...close.settlements[0], depositId: monthly50k.id, date: '2026-06-02', matches };
+  const result = review(paid, { type: 'closeEarly', settlements: [entry] }, now);
+  expect(result.unresolved).toEqual([first === 'May' ? june.id : may.id]);
+  expect(result.next).toEqual(paid);
+  expect(result.changes).toEqual([]);
+});

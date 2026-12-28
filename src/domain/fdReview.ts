@@ -275,13 +275,13 @@ function recalculate(draft: Draft, d: FdDeposit, matches: PaymentMatches = {}, c
     const match = Object.hasOwn(matches, p.id) ? matches[p.id] : undefined;
     if (match === 'unpaid' && (p.due > cutoff || (p.actualDate && p.actualDate > cutoff))) {
       // Manual receipts need an explicit unlink decision before removing a credit.
-      if (p.manual) {
+      const separate = p.separate || p.due > cutoff;
+      if (p.manual || (!separate && !credits.delete(p.due))) {
         unresolved.push(p.id);
         continue;
       }
       editPayment(draft, { type: 'payment', paymentId: p.id, status: 'unpaid', included: false });
-      p.separate = p.separate || p.due > cutoff;
-      if (!p.separate) credits.delete(p.due);
+      p.separate = separate;
       continue;
     }
     if (p.separate && match === undefined) continue;
