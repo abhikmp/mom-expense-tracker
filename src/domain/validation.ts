@@ -283,7 +283,23 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         }));
       }
 
-      for (let i = fundingRevision; i < (after?.fundingRevision ?? history.length); i++) {
+      // Reclosing after reversal creates a new transaction. Its first snapshot
+      // fixes the funding revision at which the earlier cutoff removed this credit.
+      let reclosureRevision: number | undefined;
+      if (!next && fd.reversedOn && fd.reversedOn <= removedOn) {
+        for (const t of transactions) {
+          const first = t.fd?.history?.[0]?.previous ?? t;
+          const snapshot = first.fd?.settlement;
+          if (t.id !== tx.id && first.fd?.depositId === d.id && first.fd.early &&
+              first.createdAt.slice(0, 10) === removedOn && snapshot &&
+              snapshot.fundingRevision >= fundingRevision && snapshot.fundingRevision <= history.length &&
+              !snapshot.payments.some(row => row.id === p.id) && (first.date < p.due || displaced())) {
+            reclosureRevision = Math.min(reclosureRevision ?? history.length, snapshot.fundingRevision);
+          }
+        }
+      }
+      const limit = after?.fundingRevision ?? reclosureRevision ?? history.length;
+      for (let i = fundingRevision; i < limit; i++) {
         const change = history[i];
         const following = history[i + 1];
         const source = following?.previous ?? funding;
@@ -307,12 +323,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
       if (revision !== last) return false;
       if (next) return changes[index].date === removedOn && next.date !== tx.date &&
         (next.date < p.due || displaced());
-      // After reversal a new early closure can impose a different cutoff.
-      return !!fd.reversedOn && transactions.some(t => {
-        const first = t.fd?.history?.[0]?.previous ?? t;
-        return t.id !== tx.id && first.fd?.depositId === d.id && first.fd.early &&
-          first.createdAt.slice(0, 10) === removedOn && (first.date < p.due || displaced());
-      });
+      return reclosureRevision !== undefined;
     }
 
     // Unallocated opening interest is invariant. Reviews trim the opening

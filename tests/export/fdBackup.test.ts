@@ -359,6 +359,27 @@ it('preserves earlier settlement revisions through recalculation, removal and re
   expect(valid(removed)).toBe(false);
 });
 
+it('restores October discarded at September reclosure before a principal correction', async () => {
+  const settlementId = mixed.deposits[0].settlementId!;
+  const reversed = review(mixed, { type: 'reverse', settlementId }, today).next;
+  const reclosed = review(reversed, { type: 'closeEarly', settlements: [{ depositId: retained.id,
+    date: '2026-09-01', amountPaise: 5000000, destinationId: savings.id }] }, today).next;
+  expect(reclosed.deposits[0].settlementId).not.toBe(settlementId);
+  expect(valid(reclosed)).toBe(true);
+  const corrected = review(reclosed, { type: 'correct', depositId: retained.id,
+    replacement: { principalPaise: 4900000 } }, '2026-10-02').next;
+  const db = await openAppDb('reclosed-funding-round-trip');
+  try {
+    const restored = await restoreBackupAtomic(db, JSON.parse(JSON.stringify(backup(corrected))));
+    expect(restored.deposits[0]).toMatchObject({ closedOn: '2026-09-01', principalPaise: 4900000,
+      discardedPayments: [{ due: today, revisions: [{ estimatedPaise: 30000 }] }] });
+    expect(restored.payments).toHaveLength(5);
+    expect(restored.payments.find(p => p.due === '2026-09-01')?.estimatedPaise).toBe(29400);
+  } finally {
+    db.close();
+  }
+});
+
 it('requires the discarded October credit for the previous closure date only', () => {
   const settlementId = mixed.deposits[0].settlementId!;
   const state = review(mixed, { type: 'correct', settlementId, replacement: { date: '2026-09-01' } }, today).next;
