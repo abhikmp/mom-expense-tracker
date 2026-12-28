@@ -109,6 +109,16 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         if (!isNonEmptyString(p.id) || credits.has(p.id) || unusedDiscards.has(p.id) || !validDate(p.due) ||
             !Array.isArray(p.revisions) || !p.revisions.length || !p.revisions.every(r =>
               validDate(r.date) && isSafeInt(r.estimatedPaise) && r.estimatedPaise >= 0 && recipient(r.recipientId))) return false;
+        // postDue allocates suffixes only while earlier identities are reserved.
+        const base = `fd-payment-${d.id}-${p.due}`;
+        let id = base;
+        for (let n = 1; id !== p.id; n++) {
+          const earlier = credits.get(id);
+          const moved = earlier?.depositId === d.id && [earlier, ...earlier.history]
+            .some(h => h.separate || h.due !== p.due);
+          if (!unusedDiscards.has(id) && !moved) return false;
+          id = base + '-' + n;
+        }
         unusedDiscards.add(p.id);
       }
     }
@@ -248,6 +258,63 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         !sameTerms(s.terms, contract) ||
         tx.date < s.start || fd.early !== (tx.date < anniversary(s.start, s.terms.termMonths))) return false;
 
+    // Follow an automatic credit only as far as the next settlement snapshot.
+    // A change in the amount received does not recalculate this deposit.
+    const current = movements.get(tx.id)!;
+    const changes = current.fd!.history ?? [];
+    const index = changes.findIndex(h => h.previous === tx);
+    const next = historical ? changes[index + 1]?.previous ?? current : undefined;
+    const after = next?.fd?.settlement;
+    const { fundingRevision, payments: rows } = s;
+    const schedules = new Map<number, Map<string, number>>();
+    function removedCredit(p: NonNullable<FdDeposit['discardedPayments']>[number], revision: number) {
+      const continued = after?.payments.find(row => row.id === p.id);
+      const last = p.revisions.length - 1;
+      const removedOn = p.revisions[last].date;
+      if (revision > fundingRevision || (after && after.fundingRevision < fundingRevision)) return false;
+
+      function displaced() {
+        return payments.some(other => other.depositId === d.id && other.history.some((before, i) => {
+          const moved = other.history[i + 1] ?? other;
+          return before.date === removedOn && !before.recalculated && (before.separate || before.due !== p.due) &&
+            !moved.separate && moved.due === p.due &&
+            i >= (rows.find(row => row.id === other.id)?.revision ?? 0) &&
+            (!after || i < (after.payments.find(row => row.id === other.id)?.revision ?? 0));
+        }));
+      }
+
+      for (let i = fundingRevision; i < (after?.fundingRevision ?? history.length); i++) {
+        const change = history[i];
+        const following = history[i + 1];
+        const source = following?.previous ?? funding;
+        const terms = following?.fundingTerms ?? d.terms;
+        if (!schedules.has(i)) {
+          const revised = schedule({ ...d, start: source.date, principalPaise: source.amountPaise, terms });
+          schedules.set(i, new Map(revised.map(c => [c.due, c.estimatedPaise])));
+        }
+        const estimate = schedules.get(i)!.get(p.due);
+        const endsHere = !continued && revision === last && change.date === removedOn;
+        if (estimate === undefined) return endsHere;
+        if (endsHere && displaced()) return true;
+        const old = p.revisions[revision];
+        if (old.estimatedPaise !== estimate || old.recipientId !== terms.recipientId) {
+          if (revision === last || old.date !== change.date) return false;
+          const updated = p.revisions[++revision];
+          if (updated.estimatedPaise !== estimate || updated.recipientId !== terms.recipientId) return false;
+        }
+      }
+      if (continued) return continued.revision === revision;
+      if (revision !== last) return false;
+      if (next) return changes[index].date === removedOn && next.date !== tx.date &&
+        (next.date < p.due || displaced());
+      // After reversal a new early closure can impose a different cutoff.
+      return !!fd.reversedOn && transactions.some(t => {
+        const first = t.fd?.history?.[0]?.previous ?? t;
+        return t.id !== tx.id && first.fd?.depositId === d.id && first.fd.early &&
+          first.createdAt.slice(0, 10) === removedOn && (first.date < p.due || displaced());
+      });
+    }
+
     // Unallocated opening interest is invariant. Reviews trim the opening
     // movement and its allocated shares together.
     const openingId = d.fundingId + '-retained';
@@ -275,6 +342,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         const revision = discarded?.revisions[row.revision];
         if (!(prior || historical || fd.reversedOn) || !discarded || discarded.due !== row.due ||
             !revision || !validRevision(discarded.revisions, row.revision, day) ||
+            !removedCredit(discarded, row.revision) ||
             revision.estimatedPaise !== due.get(row.due) || revision.recipientId !== s.terms.recipientId ||
             row.retainedPaise !== (revision.recipientId === null ? revision.estimatedPaise : 0)) return false;
         unusedDiscards.delete(row.id);

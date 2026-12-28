@@ -308,17 +308,32 @@ it('refreshes settlement inputs on correction and validates both versions after 
   }
 });
 
-it('rejects a fabricated scheduled identity substituted for a pending historical payment', () => {
+it.each(['missing', 'fabricated'])('rejects a substituted pending May identity with %s discard evidence', evidence => {
   const settlementId = mixed.deposits[0].settlementId!;
   const state = review(mixed, { type: 'correct', settlementId, replacement: { amountPaise: 5120000 } }, today).next;
   const previous = state.transactions.find(t => t.id === settlementId)!.fd!.history![0].previous;
   const snapshot = previous.fd!.settlement!;
   const may = snapshot.payments.find(p => p.due === '2026-05-01')!;
+  expect(valid(state)).toBe(true);
   may.id += '-999';
+  if (evidence === 'fabricated') {
+    may.revision = 0;
+    state.deposits[0].discardedPayments = [{ id: may.id, due: may.due,
+      revisions: [{ date: today, estimatedPaise: 30000, recipientId: null }] }];
+  }
   may.retainedPaise = 30000;
   snapshot.heldPaise = 5180000;
   previous.fd!.effects[0].deltaPaise = -5180000;
   previous.fd!.differencePaise = previous.amountPaise - 5180000;
+  expect(valid(state)).toBe(false);
+});
+
+it('allows a reviewed May payment to displace July but requires the recorded rematch', () => {
+  const state = review(mixed, { type: 'correct', depositId: retained.id,
+    replacement: { principalPaise: 4900000 }, matches: { [mixed.payments[0].id]: '2026-07-01' } }, today).next;
+  expect(state.deposits[0].discardedPayments?.[0].id).toBe(mixed.payments[2].id);
+  expect(valid(state)).toBe(true);
+  state.payments.find(p => p.id === mixed.payments[0].id)!.history.at(-1)!.date = '2026-10-02';
   expect(valid(state)).toBe(false);
 });
 
@@ -333,6 +348,9 @@ it('preserves earlier settlement revisions through recalculation, removal and re
   const removed = change(recalculated, 600, 'quarterly');
   expect(removed.payments).toHaveLength(2);
   expect(valid(removed)).toBe(true);
+  const badRevision = structuredClone(removed);
+  badRevision.deposits[0].discardedPayments![0].revisions[1].estimatedPaise = 30000;
+  expect(valid(badRevision)).toBe(false);
   const restored = change(removed, 600, 'monthly');
   expect(restored.payments).toHaveLength(6);
   expect(restored.transactions.filter(t => t.fd?.kind === 'interest')).toHaveLength(6);
@@ -346,6 +364,15 @@ it('requires the discarded October credit for the previous closure date only', (
   const state = review(mixed, { type: 'correct', settlementId, replacement: { date: '2026-09-01' } }, today).next;
   expect(state.payments).toEqual(mixed.payments.slice(0, 5));
   expect(valid(state)).toBe(true);
+  const reopened = review(state, { type: 'correct', settlementId, replacement: { date: today } }, today).next;
+  expect(reopened.payments[5].id).toBe(mixed.payments[5].id + '-1');
+  expect(valid(reopened)).toBe(true);
+  const again = review(reopened, { type: 'correct', settlementId, replacement: { date: '2026-09-01' } }, today).next;
+  expect(again.deposits[0].discardedPayments?.map(p => p.id)).toEqual([mixed.payments[5].id, reopened.payments[5].id]);
+  expect(valid(again)).toBe(true);
+  const wrongDay = structuredClone(state);
+  wrongDay.deposits[0].discardedPayments![0].revisions[0].date = '2026-10-02';
+  expect(valid(wrongDay)).toBe(false);
   delete state.deposits[0].discardedPayments;
   expect(valid(state)).toBe(false);
 });
