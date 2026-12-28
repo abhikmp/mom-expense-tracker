@@ -82,18 +82,17 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     fd: { depositId: id, kind: 'funding', effects: movements },
   };
   const additions = [funding];
-  if (retainedPaise > 0) {
-    additions.push({
-      ...funding,
-      id: fundingId + '-retained',
-      type: 'deposit',
-      direction: 'incoming',
-      accountId,
-      amountPaise: retainedPaise,
-      note: 'Retained opening interest',
-      fd: { depositId: id, kind: 'interest', effects: [{ accountId, deltaPaise: retainedPaise }] },
-    });
-  }
+  const retained: Transaction | undefined = retainedPaise > 0 ? {
+    ...funding,
+    id: fundingId + '-retained',
+    type: 'deposit',
+    direction: 'incoming',
+    accountId,
+    amountPaise: retainedPaise,
+    note: 'Retained opening interest',
+    fd: { depositId: id, kind: 'interest', effects: [{ accountId, deltaPaise: retainedPaise }] },
+  } : undefined;
+  if (retained) additions.push(retained);
   if (state.transactions.some(tx => additions.some(entry => entry.id === tx.id))) {
     throw new Error('Duplicate funding transaction');
   }
@@ -104,7 +103,7 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     transactions: [...state.transactions, ...additions],
   };
   if (!existingFd) return funded;
-  const retainedCoverage = deposit.terms.recipientId === null ? retainedPaise : 0;
+  const retainedCoverage = deposit.terms.recipientId === null ? retained : undefined;
   return postPayments(funded, today, [deposit], input.includedInterest, retainedCoverage);
 }
 
@@ -124,7 +123,7 @@ function postPayments(
   today: string,
   deposits: FdDeposit[],
   included = false,
-  retainedCoverage = 0,
+  retainedCoverage?: Transaction,
 ): FdState {
   const date = anniversary(today, 0);
   const recorded = new Set(state.payments.map(payment => payment.id));
@@ -133,7 +132,7 @@ function postPayments(
 
   for (const deposit of deposits) {
     if (deposit.closedOn) continue;
-    let remaining = retainedCoverage;
+    let remaining = retainedCoverage?.amountPaise ?? 0;
     const { recipientId } = deposit.terms;
     const accountId = recipientId ?? deposit.accountId;
     for (const credit of schedule(deposit)) {
@@ -153,6 +152,9 @@ function postPayments(
         status: alreadyIncluded ? 'included' : 'scheduled',
         history: [],
       };
+      if (retainedCoverage && covered > 0) {
+        payment.openingAllocation = { transactionId: retainedCoverage.id, amountPaise: covered };
+      }
       payments.push(payment);
       if (alreadyIncluded) continue;
 

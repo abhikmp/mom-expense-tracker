@@ -142,6 +142,7 @@ it('counts retained opening interest once alongside included credits', () => {
   const retainedOpeningBalancePaise = computeAccountBalancePaise(account, opened.transactions);
   expect(retainedOpeningBalancePaise).toBe(5180000)
   expect(opened.payments).toHaveLength(6);
+  expect(opened.payments.map(p => p.openingAllocation?.amountPaise)).toEqual(Array(6).fill(30000));
   expect(computeAccountBalancePaise(account, postDue(opened, '2026-11-01').transactions)).toBe(5210000);
 });
 
@@ -160,8 +161,18 @@ it.each([
   expect(opened.payments.map(p => p.status)).toEqual([
     ...Array(includedCount).fill('included'), ...Array(credits.length).fill('scheduled'),
   ]);
+  expect(opened.deposits[0].terms.recipientId).toBeNull();
+  const openingId = sixPayments.fundingId + '-retained';
+  const allocations = includedCount === 6 ? Array(6).fill(30000) : [30000, 15000, 0, 0, 0, 0];
+  expect(opened.payments.map(p => p.openingAllocation)).toEqual(
+    allocations.map(amountPaise => amountPaise ? { transactionId: openingId, amountPaise } : undefined),
+  );
+  expect(opened.transactions.filter(tx => tx.id === openingId).map(tx => tx.amountPaise)).toEqual([retainedPaise]);
   const posted = opened.transactions.filter(tx => tx.fd?.paymentId);
   expect(posted.map(tx => tx.amountPaise)).toEqual(credits);
+  expect(opened.payments.map(p => p.transactionId)).toEqual([
+    ...Array(includedCount).fill(undefined), ...posted.map(tx => tx.id),
+  ]);
   expect(posted.map(tx => tx.date)).toEqual(opened.payments.slice(includedCount).map(p => p.due));
   expect(postDue(opened, '2026-10-01')).toEqual(opened);
   expect(computeAccountBalancePaise(account, postDue(opened, '2026-11-01').transactions)).toBe(5210000);
@@ -171,6 +182,8 @@ it('keeps retained opening interest separate from Savings payouts', () => {
   const opened = fund(monthlyBase, { ...existing, retainedPaise: 180000 }, '2026-10-01');
   expect(computeAccountBalancePaise(monthly, opened.transactions)).toBe(5180000);
   expect(savingsDelta(opened)).toBe(180000);
+  expect(opened.deposits[0].terms.recipientId).toBe(savings.id);
+  expect(opened.payments.every(p => !p.openingAllocation)).toBe(true);
 });
 
 it('caps historical payments and keeps a mature deposit outstanding', () => {

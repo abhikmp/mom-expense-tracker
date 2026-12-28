@@ -28,6 +28,13 @@ interface FdPaymentValues {
   actualPaise?: number;
   actualDate?: string;
   transactionId?: string;
+  /**
+   * Share of the deposit's single retained opening entry, also saved in review history.
+   * For Task 4, the prior effect is this share plus the linked payment credit, if any.
+   * Apply only the difference on correction. Pending excludes both shares from settlement.
+   * Reverse only this payment's share of the opening entry and preserve other allocations.
+   */
+  openingAllocation?: { transactionId: string; amountPaise: number };
 }
 
 export interface FdPayment extends FdPaymentValues {
