@@ -123,7 +123,7 @@ export function buildTransactionsCsv(
   const categoryById = new Map(categories.map((cat) => [cat.id, cat]));
 
   const rows = txList.map((tx) => {
-    const acc = accountById.get(tx.accountId);
+    const acc = accountById.get(bankId ?? tx.accountId);
     const cat = tx.categoryId ? categoryById.get(tx.categoryId) : undefined;
     const signedPaise = effects(tx).filter(e => !bankId || e.accountId === bankId).reduce((sum, effect) => sum + effect.deltaPaise, 0);
     const categoryName = tx.type === 'expense' ? (cat ? cat.name : 'Other') : '';
@@ -131,7 +131,7 @@ export function buildTransactionsCsv(
     return [
       tx.date,
       tx.fd ? 'FD ' + tx.fd.kind : tx.type,
-      tx.direction,
+      bankId && signedPaise !== 0 ? (signedPaise > 0 ? 'incoming' : 'outgoing') : tx.direction,
       acc ? (acc.deleted ? `${acc.name} (Deleted)` : acc.name) : 'Unknown',
       categoryName,
       tx.mode || '',
@@ -182,6 +182,7 @@ export async function exportCsvFiles(params: {
   categories: Category[];
   scope: 'all' | 'filtered' | 'bank';
   bankName?: string;
+  bankId?: string;
   todayIso?: string;
 }): Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }> {
   const todayIso = params.todayIso ?? getTodayLocalISO();
@@ -189,7 +190,7 @@ export async function exportCsvFiles(params: {
   const balName = `bank-balances-${todayIso}.csv`;
   const files: [string, string] = [txName, balName];
 
-  const bankId = params.scope === 'bank' ? params.accounts.find(a => a.name === params.bankName && !a.deleted)?.id : undefined;
+  const bankId = params.scope === 'bank' ? params.bankId : undefined;
   const txCsv = buildTransactionsCsv(params.transactions, params.accounts, params.categories, bankId);
   const balCsv = buildBalancesCsv(params.accounts, params.allTransactions, todayIso);
 

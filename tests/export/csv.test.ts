@@ -248,6 +248,7 @@ describe('exportCsvFiles', () => {
       categories: CATEGORIES,
       scope: 'bank',
       bankName: 'SBI Savings',
+      bankId: 'acc-sbi',
       todayIso: '2026-11-26',
     });
     expect(bankRes).toEqual({
@@ -400,5 +401,15 @@ it('keeps a filtered linked movement on one row and suppresses included manual c
   expect(rows).toHaveLength(3);
   expect(buildTransactionsCsv([funding], ACCOUNTS, CATEGORIES, 'acc-old')).toContain('100.00,-100.00');
   expect(rows[1]).toContain('FD funding,outgoing,Old ICICI,,GPay,100.00,0.00');
+  const accounts = [...ACCOUNTS, { ...ACCOUNTS[0], id: 'fd', name: 'Scheme' }];
+  expect(buildTransactionsCsv([funding], accounts, CATEGORIES, 'fd'))
+    .toContain('FD funding,incoming,Scheme,,GPay,100.00,100.00');
+  const withdrawal: Transaction = { ...funding, accountId: 'fd', fd: {
+    kind: 'withdrawal', depositId: 'd', effects: [
+      { accountId: 'fd', deltaPaise: -10500 }, { accountId: 'acc-sbi', deltaPaise: 10000 },
+    ],
+  } };
+  expect(buildTransactionsCsv([withdrawal], accounts, CATEGORIES, 'acc-sbi'))
+    .toContain('FD withdrawal,incoming,SBI Savings,,GPay,100.00,100.00');
   expect(rows[2]).toContain('FD interest,incoming,SBI Savings,,Cash,250.00,0.00');
 });

@@ -153,7 +153,7 @@ export interface AppContextValue extends FdState {
   exportCsv: (
     scope: 'all' | 'filtered' | 'bank',
     txList: Transaction[],
-    bankName?: string
+    bankId?: string
   ) => Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }>;
   downloadBackup: () => Promise<void>;
   restoreBackup: (payload: BackupPayload) => Promise<void>;
@@ -1406,7 +1406,7 @@ export function AppProvider({
     async (
       scope: 'all' | 'filtered' | 'bank',
       txList: Transaction[],
-      bankName?: string
+      bankId?: string
     ): Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }> =>
       runWithErrorToast('Could not export spreadsheet files. Please try again.', async () => {
         const result = await exportCsvFiles({
@@ -1415,7 +1415,8 @@ export function AppProvider({
           accounts,
           categories,
           scope,
-          bankName,
+          bankId,
+          bankName: accounts.find(a => a.id === bankId)?.name,
         });
 
         if (result.method !== 'cancelled') {

@@ -1,5 +1,5 @@
 import { effects } from './calculations';
-import { schedule } from './fdInterest';
+import { anniversary, schedule } from './fdInterest';
 import type { FdDeposit, FdPayment, FdState, FdTerms } from './fdTypes';
 import { parseRupeesToPaise } from './money';
 import type {
@@ -206,6 +206,45 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
     }
   }
 
+  // Settlement review recomputes the debit. Later funding or payment reviews
+  // leave it intact, so use the values at the last settlement edit.
+  function matchesSettlement(tx: Transaction, d: FdDeposit, includeSameDay: boolean) {
+    const day = tx.updatedAt.slice(0, 10);
+    const later = (h: { date: string }) => h.date > day || includeSameDay && h.date === day;
+    const funding = movements.get(d.fundingId)!;
+    const prior = funding.fd!.history?.find(later)?.previous;
+    const start = prior?.date ?? d.start;
+    const principal = prior?.amountPaise ?? d.principalPaise;
+    const openingId = d.fundingId + '-retained';
+    // Count each opening share with its payment and the unallocated part once.
+    const opening = (movements.get(openingId)?.amountPaise ?? 0) - (allocations.get(openingId) ?? 0);
+    const atClose = payments.filter(p => p.depositId === d.id).map(p => p.history.find(later) ?? p);
+
+    // Funding corrections can replace untouched credits. The scheme keeps
+    // the original terms while the deposit carries the corrected terms.
+    const candidates = prior ? [banks.get(d.accountId)!.fd!, d.terms] : [d.terms];
+    return candidates.some(terms => {
+      if (tx.date < start || tx.fd!.early !== (tx.date < anniversary(start, terms.termMonths))) return false;
+      const due = new Map(schedule({ ...d, start, principalPaise: principal, terms })
+        .filter(c => c.due <= tx.date).map(c => [c.due, c.estimatedPaise]));
+      let balance = principal + opening;
+      for (const p of atClose) {
+        if (!p.separate && !due.delete(p.due)) continue;
+        if ((p.actualDate ?? p.due) > tx.date) continue;
+        if (p.recipientId === null && !p.included && (p.status === 'scheduled' || p.status === 'confirmed')) {
+          balance += p.actualPaise ?? p.estimatedPaise;
+        } else {
+          balance += p.openingAllocation?.amountPaise ?? 0;
+        }
+      }
+      // Only scheduled credits can disappear without a review record.
+      if (terms.recipientId === null) {
+        for (const estimate of due.values()) balance += estimate;
+      }
+      return isSafeInt(balance) && balance === -tx.fd!.effects[0].deltaPaise;
+    });
+  }
+
   function movement(tx: Transaction, historical = false): boolean {
     const fd = tx.fd!;
     const d = contracts.get(fd.depositId);
@@ -252,6 +291,9 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
             first.accountId !== d.accountId || first.deltaPaise >= 0 || last.deltaPaise !== amount ||
             !isSafeInt(fd.differencePaise) || fd.differencePaise !== amount + first.deltaPaise ||
             typeof fd.early !== 'boolean' || !historical && !fd.reversedOn && d.settlementId !== tx.id) return false;
+        // History records calendar dates only. On the edit day a review
+        // can precede or follow settlement.
+        if (!matchesSettlement(tx, d, false) && !matchesSettlement(tx, d, true)) return false;
         if (fd.kind === 'withdrawal') return savings(last.accountId);
         const successor = fd.linkedDepositId && contracts.get(fd.linkedDepositId);
         return !fd.early && !!successor && successor !== d && successor.fundingId === tx.id &&

@@ -6,8 +6,8 @@ import { review } from '../../src/domain/fdReview';
 import { validateBackupPayload } from '../../src/domain/validation';
 import { buildBackupPayload } from '../../src/export/backup';
 import { buildBalancesCsv, buildPassbookCsv } from '../../src/export/csv';
-import { openAppDb, loadAppState, restoreBackupAtomic } from '../../src/storage/db';
-import { sixPayments } from '../domain/fdFixtures';
+import { openAppDb, loadAppState, loadSecurityRecord, restoreBackupAtomic, saveSecurityRecord } from '../../src/storage/db';
+import { annual50k, sixPayments } from '../domain/fdFixtures';
 
 const today = '2026-10-01';
 const savings = { id: 'savings', name: 'Savings', startingBalancePaise: 5_000_000,
@@ -66,10 +66,49 @@ it('exports one row per payment with actuals and net account balances', () => {
   expect(passbookCsv).toContain('Already included');
   expect(passbookCsv).toContain('Pending');
   expect(passbookCsv).toContain('310.00');
+  const rows = passbookCsv.split('\r\n').slice(1).map(row => row.split(','));
+  expect(rows).toHaveLength(7);
+  expect(rows.filter(r => r[1] === 'Interest').map(r => r.slice(3, 9))).toEqual([
+    ['2026-10-01', 'Scheduled credit', '300.00', '', 'Savings', '300.00'],
+    ['2026-09-01', 'Scheduled credit', '300.00', '', 'Savings', '300.00'],
+    ['2026-08-01', 'Scheduled credit', '300.00', '', 'Savings', '300.00'],
+    ['2026-07-01', 'Already included', '300.00', '300.00', 'Savings', '0.00'],
+    ['2026-06-01', 'Pending', '300.00', '', 'Savings', '0.00'],
+    ['2026-05-01', 'Confirmed', '300.00', '310.00', 'Savings', '310.00'],
+  ]);
+  expect(rows[6].slice(7, 10)).toEqual(['Scheme', '50000.00', 'Savings']);
   const balances = buildBalancesCsv(original.accounts, original.transactions, today);
   const exportedBalancePaise = Number(balances.split('\r\n')[1].split(',')[3]) * 100;
   const expectedBalancePaise = 121000;
   expect(exportedBalancePaise).toBe(expectedBalancePaise);
+});
+
+it('rolls back cleared stores and epoch when catch-up alone overflows the balance', async () => {
+  const db = await openAppDb('backup-overflow');
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(2026, 10, 1));
+    const pin = { algorithm: 'PBKDF2-SHA256' as const, iterations: 100000, saltB64: 'YQ==', hashB64: 'Yg==' };
+    const lock = { key: 'lock' as const, pinHash: pin, masterPasswordHash: pin, updatedAt: '2026-10-01T00:00:00Z' };
+    await saveSecurityRecord(db, lock);
+    const previous = await loadAppState(db);
+    await restoreBackupAtomic(db, withFd, previous.dataEpoch);
+    const before = await loadAppState(db);
+    expect(before.dataEpoch).not.toBe(previous.dataEpoch);
+    expect(await loadSecurityRecord(db)).toEqual(lock);
+    const incoming = fund(empty, { deposit: sixPayments, newAccount: fd, sourceId: savings.id }, sixPayments.start);
+    const payload = structuredClone(backup(incoming));
+    payload.accounts[0].startingBalancePaise = Number.MAX_SAFE_INTEGER;
+    expect(validateBackupPayload(payload).valid).toBe(true);
+    await expect(restoreBackupAtomic(db, payload, before.dataEpoch)).rejects.toThrow('Unsafe balance after restore');
+    const after = await loadAppState(db);
+    expect(after.dataEpoch).toBe(before.dataEpoch);
+    expect(after).toEqual(before);
+    expect(await loadSecurityRecord(db)).toEqual(lock);
+  } finally {
+    vi.useRealTimers();
+    db.close();
+  }
 });
 
 function valid(state: FdState) {
@@ -139,6 +178,64 @@ it('retains stable identities after rematching and accepts historical archived d
   mature.accounts[0].archived = true;
   mature.accounts[0].deleted = true;
   expect(valid(mature)).toBe(true);
+});
+
+const annual = fund(empty, { deposit: annual50k, newAccount: { ...fd, fd: annual50k.terms } }, today);
+const maturity = '2027-04-01';
+const renewed = review(annual, { type: 'settle', depositId: annual50k.id, date: maturity,
+  amountPaise: 5350000, destinationId: fd.id,
+  renewal: { deposit: { ...annual50k, id: 'next', fundingId: 'renew' } } }, maturity).next;
+
+it('rejects a premature renewal even without any due payments', () => {
+  const state = structuredClone(renewed);
+  state.deposits[0].closedOn = state.deposits[1].start = '2026-05-01';
+  state.payments = [];
+  state.transactions = state.transactions.filter(t => t.fd?.kind !== 'interest');
+  const tx = state.transactions.find(t => t.id === 'renew')!;
+  tx.date = '2026-05-01';
+  tx.amountPaise = state.deposits[1].principalPaise = 5000000;
+  tx.fd!.effects[0].deltaPaise = -5000000;
+  tx.fd!.effects[1].deltaPaise = 5000000;
+  expect(valid(state)).toBe(false);
+});
+
+const early = review(annual, { type: 'closeEarly', settlements: [{ depositId: annual50k.id,
+  date: today, amountPaise: 5000000, destinationId: savings.id }] }, today).next;
+
+it('rejects a mislabeled early withdrawal', () => {
+  const state = structuredClone(early);
+  state.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!.early = false;
+  expect(valid(state)).toBe(false);
+});
+
+it('rejects a balanced difference with a false principal or missing retained interest', () => {
+  for (const source of [early, renewed]) {
+    const state = structuredClone(source);
+    const tx = state.transactions.find(t => t.id === state.deposits[0].settlementId)!;
+    tx.fd!.effects[0].deltaPaise = source === early ? -100 : -5000000;
+    tx.fd!.differencePaise = tx.amountPaise + tx.fd!.effects[0].deltaPaise;
+    expect(valid(state)).toBe(false);
+  }
+});
+
+it('keeps the original settlement after approved principal and retained credit corrections', () => {
+  const changed = review(renewed, { type: 'correct', depositId: annual50k.id,
+    replacement: { principalPaise: 4000000 } }, '2027-04-02').next;
+  expect(valid(changed)).toBe(true);
+  const revised = review(changed, { type: 'payment', paymentId: changed.payments[0].id,
+    status: 'pending', included: false }, '2027-04-03').next;
+  expect(valid(revised)).toBe(true);
+  const tx = revised.transactions.find(t => t.id === 'renew')!;
+  tx.fd!.effects[0].deltaPaise = -100;
+  tx.fd!.differencePaise = tx.amountPaise - 100;
+  expect(valid(revised)).toBe(false);
+});
+
+it('uses the original schedule when a later start correction replaces retained payments', () => {
+  const corrected = review(renewed, { type: 'correct', depositId: annual50k.id,
+    replacement: { start: '2026-03-01' } }, '2027-04-03').next;
+  expect(corrected.payments[0].due).toBe('2027-03-01');
+  expect(valid(corrected)).toBe(true);
 });
 
 it('round trips corrected and reversed renewals and withdrawals with their snapshots', () => {
