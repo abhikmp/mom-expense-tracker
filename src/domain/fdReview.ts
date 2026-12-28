@@ -3,7 +3,7 @@ import { anniversary, schedule } from './fdInterest';
 import { activeSavings, effects, fund, maturities, postDue } from './fdLedger';
 import type {
   AccountEffect, DepositReplacement, FdCommand, FdDeposit, FdPayment, FdPreview, FdState,
-  PaymentMatches, Settlement,
+  PaymentMatches, Settlement, SettlementSnapshot,
 } from './fdTypes';
 import type { Transaction } from './types';
 
@@ -41,10 +41,10 @@ function remember(payment: FdPayment, date: string, recalculated = false) {
   payment.originalEstimatePaise ??= payment.estimatedPaise;
 }
 
-function rememberMovement(tx: Transaction, date: string) {
+function rememberMovement(tx: Transaction, date: string, fundingTerms?: FdDeposit['terms']) {
   const fd = tx.fd!;
   const previous = { ...tx, fd: { ...fd, history: undefined } };
-  (fd.history ??= []).push({ date, previous });
+  (fd.history ??= []).push({ date, previous, fundingTerms });
   tx.updatedAt = date + 'T00:00:00';
 }
 
@@ -194,6 +194,24 @@ function held(draft: Draft, d: FdDeposit, date: string) {
   return amount(total);
 }
 
+// History is append-only. Its length identifies the exact version even
+// when multiple reviews share a calendar date.
+function settlementSnapshot(state: FdState, d: FdDeposit, heldPaise: number): SettlementSnapshot {
+  const funding = record(state.transactions, d.fundingId);
+  const payments = state.payments.filter(p => p.depositId === d.id).map(p => {
+    const retained = p.recipientId === null && !p.included &&
+      (p.status === 'scheduled' || p.status === 'confirmed');
+    return {
+      id: p.id, due: p.due, revision: p.history.length,
+      retainedPaise: retained ? p.actualPaise ?? p.estimatedPaise : p.openingAllocation?.amountPaise ?? 0,
+    };
+  });
+  return {
+    start: d.start, principalPaise: d.principalPaise, terms: { ...d.terms },
+    fundingRevision: funding.fd!.history?.length ?? 0, heldPaise, payments,
+  };
+}
+
 function settlementDate(d: FdDeposit, date: string, today: string, early: boolean) {
   dateInRange(date, d.start, today);
   check(early === (date < anniversary(d.start, d.terms.termMonths)), 'Invalid settlement date');
@@ -238,7 +256,7 @@ function settle(draft: Draft, input: Settlement & { matches?: PaymentMatches }, 
     id, type: 'transfer', direction: 'outgoing', accountId: d.accountId, amountPaise: value,
     date, categoryId: null, mode: 'FD', note: input.note ?? '', createdAt: timestamp, updatedAt: timestamp,
     fd: { depositId: d.id, kind: renewal ? 'renewal' : 'withdrawal', linkedDepositId: d.successorId,
-      early, differencePaise: value - balance, effects: [
+      settlement: settlementSnapshot(state, d, balance), early, differencePaise: value - balance, effects: [
         { accountId: d.accountId, deltaPaise: -balance },
         { accountId: destination, deltaPaise: value },
       ] },
@@ -319,13 +337,13 @@ function correctDeposit(draft: Draft, d: FdDeposit, change: DepositReplacement, 
   const tx = record(state.transactions, d.fundingId);
   check(!d.reversedOn && tx.fd?.kind === 'funding' && tx.fd.depositId === d.id,
     'Correct the linked renewal instead');
+  rememberMovement(tx, today, { ...d.terms });
   if (change.terms) {
     if (change.terms.recipientId !== null) activeSavings(state.accounts, change.terms.recipientId);
     d.terms = { ...change.terms };
   }
   d.start = change.start ?? d.start;
   d.principalPaise = change.principalPaise ?? d.principalPaise;
-  rememberMovement(tx, today);
   tx.amountPaise = d.principalPaise;
   tx.date = d.start;
   tx.fd.effects = tx.fd.effects.map(e => ({
@@ -354,7 +372,7 @@ function correctSettlement(draft: Draft, cmd: Extract<Command<'correct'>, { sett
   const destination = change.destinationId ?? fd.effects[1].accountId;
   const date = settlementDate(d, change.date ?? tx.date, today, !!fd.early);
   const value = amount(change.amountPaise ?? tx.amountPaise);
-  rememberMovement(tx, today);
+  rememberMovement(tx, today, successor && { ...successor.terms });
   if (!successor && !(d.closedOn !== date && fd.early)) {
     check(!Object.keys(cmd.matches ?? {}).length, 'Unexpected payment matches');
   }
@@ -400,6 +418,7 @@ function correctSettlement(draft: Draft, cmd: Extract<Command<'correct'>, { sett
   d.closedOn = tx.date = date;
   tx.amountPaise = value;
   tx.note = change.note ?? tx.note;
+  fd.settlement = settlementSnapshot(state, d, balance);
   fd.differencePaise = value - balance;
   fd.effects = [
     { accountId: d.accountId, deltaPaise: -balance },

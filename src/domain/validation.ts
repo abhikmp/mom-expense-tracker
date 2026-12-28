@@ -206,43 +206,74 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
     }
   }
 
-  // Settlement review recomputes the debit. Later funding or payment reviews
-  // leave it intact, so use the values at the last settlement edit.
-  function matchesSettlement(tx: Transaction, d: FdDeposit, includeSameDay: boolean) {
-    const day = tx.updatedAt.slice(0, 10);
-    const later = (h: { date: string }) => h.date > day || includeSameDay && h.date === day;
-    const funding = movements.get(d.fundingId)!;
-    const prior = funding.fd!.history?.find(later)?.previous;
-    const start = prior?.date ?? d.start;
-    const principal = prior?.amountPaise ?? d.principalPaise;
-    const openingId = d.fundingId + '-retained';
-    // Count each opening share with its payment and the unallocated part once.
-    const opening = (movements.get(openingId)?.amountPaise ?? 0) - (allocations.get(openingId) ?? 0);
-    const atClose = payments.filter(p => p.depositId === d.id).map(p => p.history.find(later) ?? p);
+  function sameTerms(a: FdTerms, b: FdTerms) {
+    return terms(a) && terms(b) && a.rateBps === b.rateBps && a.termMonths === b.termMonths &&
+      a.schedule === b.schedule && a.customMonths === b.customMonths && a.recipientId === b.recipientId;
+  }
 
-    // Funding corrections can replace untouched credits. The scheme keeps
-    // the original terms while the deposit carries the corrected terms.
-    const candidates = prior ? [banks.get(d.accountId)!.fd!, d.terms] : [d.terms];
-    return candidates.some(terms => {
-      if (tx.date < start || tx.fd!.early !== (tx.date < anniversary(start, terms.termMonths))) return false;
-      const due = new Map(schedule({ ...d, start, principalPaise: principal, terms })
-        .filter(c => c.due <= tx.date).map(c => [c.due, c.estimatedPaise]));
-      let balance = principal + opening;
-      for (const p of atClose) {
-        if (!p.separate && !due.delete(p.due)) continue;
-        if ((p.actualDate ?? p.due) > tx.date) continue;
-        if (p.recipientId === null && !p.included && (p.status === 'scheduled' || p.status === 'confirmed')) {
-          balance += p.actualPaise ?? p.estimatedPaise;
-        } else {
-          balance += p.openingAllocation?.amountPaise ?? 0;
-        }
+  function validRevision(history: { date: string }[], revision: number, day: string) {
+    return isSafeInt(revision) && revision >= 0 && revision <= history.length &&
+      (revision === 0 || history[revision - 1].date <= day) &&
+      (revision === history.length || history[revision].date >= day);
+  }
+
+  function matchesSettlement(tx: Transaction, d: FdDeposit, historical: boolean) {
+    const fd = tx.fd!;
+    const s = fd.settlement;
+    const day = tx.updatedAt.slice(0, 10);
+    const funding = movements.get(d.fundingId)!;
+    const history = funding.fd!.history ?? [];
+    if (!s || !validDate(s.start) || !positive(s.principalPaise) || !positive(s.heldPaise) ||
+        !Array.isArray(s.payments) || !uniqueIds(s.payments) ||
+        !validRevision(history, s.fundingRevision, day)) return false;
+    const prior = history[s.fundingRevision];
+    const source = prior ? prior.previous : funding;
+    const contract = prior ? prior.fundingTerms : d.terms;
+    if (!contract || s.start !== source.date || s.principalPaise !== source.amountPaise ||
+        !sameTerms(s.terms, contract) ||
+        tx.date < s.start || fd.early !== (tx.date < anniversary(s.start, s.terms.termMonths))) return false;
+
+    // Only the payout destination can change on a funded scheme.
+    if (funding.fd!.kind === 'funding') {
+      const original = history.length ? history[0].fundingTerms : d.terms;
+      const scheme = banks.get(d.accountId)!.fd!;
+      if (!original || !sameTerms(original, { ...scheme, recipientId: original.recipientId })) return false;
+    }
+
+    // Unallocated opening interest is invariant. Reviews trim the opening
+    // movement and its allocated shares together.
+    const openingId = d.fundingId + '-retained';
+    const opening = (movements.get(openingId)?.amountPaise ?? 0) - (allocations.get(openingId) ?? 0);
+    let balance = s.principalPaise + opening;
+    const due = new Map(schedule({ ...d, start: s.start, principalPaise: s.principalPaise, terms: s.terms })
+      .filter(c => c.due <= tx.date).map(c => [c.due, c.estimatedPaise]));
+    for (const row of s.payments) {
+      if (!validDate(row.due) || !isSafeInt(row.retainedPaise) || row.retainedPaise < 0 ||
+          !isSafeInt(row.revision) || row.revision < 0) return false;
+      const payment = credits.get(row.id);
+      if (payment) {
+        if (payment.depositId !== d.id || !validRevision(payment.history, row.revision, day)) return false;
+        const p = payment.history[row.revision] ?? payment;
+        const estimate = due.get(row.due);
+        if (p.due !== row.due || !p.separate && !due.delete(p.due)) return false;
+        if (payment.history.slice(0, row.revision).every(h => h.recalculated) &&
+            (p.estimatedPaise !== estimate || p.recipientId !== s.terms.recipientId)) return false;
+        const retained = p.recipientId === null && !p.included &&
+          (p.status === 'scheduled' || p.status === 'confirmed');
+        const expected = retained ? p.actualPaise ?? p.estimatedPaise : p.openingAllocation?.amountPaise ?? 0;
+        if (row.retainedPaise !== expected || expected && (p.actualDate ?? p.due) > tx.date) return false;
+      } else {
+        // Recalculation can discard only untouched scheduled payments.
+        const estimate = due.get(row.due);
+        const base = 'fd-payment-' + d.id + '-' + row.due;
+        if (!(prior || historical || fd.reversedOn) || estimate === undefined ||
+            !(row.id === base || row.id.startsWith(base + '-') && /^\d+$/.test(row.id.slice(base.length + 1))) ||
+            row.retainedPaise !== (s.terms.recipientId === null ? estimate : 0)) return false;
+        due.delete(row.due);
       }
-      // Only scheduled credits can disappear without a review record.
-      if (terms.recipientId === null) {
-        for (const estimate of due.values()) balance += estimate;
-      }
-      return isSafeInt(balance) && balance === -tx.fd!.effects[0].deltaPaise;
-    });
+      balance += row.retainedPaise;
+    }
+    return due.size === 0 && balance === s.heldPaise && balance === -fd.effects[0].deltaPaise;
   }
 
   function movement(tx: Transaction, historical = false): boolean {
@@ -253,7 +284,8 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         fd.kind !== 'reversal' && fd.reversalOf !== undefined ||
         fd.kind !== 'interest' && fd.paymentId !== undefined ||
         fd.kind !== 'renewal' && fd.kind !== 'reversal' && fd.linkedDepositId !== undefined ||
-        !['renewal', 'withdrawal'].includes(fd.kind) && (fd.early !== undefined || fd.differencePaise !== undefined)) return false;
+        !['renewal', 'withdrawal'].includes(fd.kind) &&
+          (fd.early !== undefined || fd.differencePaise !== undefined || fd.settlement !== undefined)) return false;
     const [first, last] = fd.effects;
     const amount = tx.amountPaise;
     const incoming = tx.type === 'deposit' && tx.direction === 'incoming';
@@ -291,9 +323,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
             first.accountId !== d.accountId || first.deltaPaise >= 0 || last.deltaPaise !== amount ||
             !isSafeInt(fd.differencePaise) || fd.differencePaise !== amount + first.deltaPaise ||
             typeof fd.early !== 'boolean' || !historical && !fd.reversedOn && d.settlementId !== tx.id) return false;
-        // History records calendar dates only. On the edit day a review
-        // can precede or follow settlement.
-        if (!matchesSettlement(tx, d, false) && !matchesSettlement(tx, d, true)) return false;
+        if (!matchesSettlement(tx, d, historical)) return false;
         if (fd.kind === 'withdrawal') return savings(last.accountId);
         const successor = fd.linkedDepositId && contracts.get(fd.linkedDepositId);
         return !fd.early && !!successor && successor !== d && successor.fundingId === tx.id &&
@@ -322,7 +352,8 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
     }
     if (!tx.fd || !movement(tx)) return false;
     const history = tx.fd.history;
-    if (history !== undefined && (!Array.isArray(history) || !history.every(({ date, previous }) =>
+    if (history !== undefined && (!Array.isArray(history) || !history.every(({ date, previous, fundingTerms }) =>
+      (fundingTerms === undefined || terms(fundingTerms)) &&
       validDate(date) && validateTransaction(previous, accountIds) && previous.id === tx.id &&
       validTimestamp(previous.createdAt) && validTimestamp(previous.updatedAt) &&
       previous.fd && previous.fd.kind === tx.fd?.kind && previous.fd.depositId === tx.fd.depositId &&

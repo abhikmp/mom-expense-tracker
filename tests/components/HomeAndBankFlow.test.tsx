@@ -494,3 +494,18 @@ describe('HomeView & BankHistoryView', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Deleted Axis' })).not.toBeInTheDocument();
   });
 });
+
+it('counts receiving-side FD movements in the bank export button', async () => {
+  const dbName = nextDbName();
+  const db = await openAppDb(dbName);
+  await saveAccount(db, { id: 'acc-1', name: 'Savings', startingBalancePaise: 0,
+    createdAt: '2026-04-01T00:00:00Z', archived: false });
+  await db.put('transactions', makeTx({ type: 'transfer', accountId: 'fd', categoryId: null,
+    fd: { kind: 'withdrawal', depositId: 'deposit', effects: [
+      { accountId: 'fd', deltaPaise: -50000 }, { accountId: 'acc-1', deltaPaise: 50000 },
+    ] } }));
+  db.close();
+  render(<AppProvider dbName={dbName}><ViewHarness /></AppProvider>);
+  await userEvent.setup().click(await screen.findByRole('button', { name: 'View Savings transactions' }));
+  expect(screen.getByRole('button', { name: 'Export (1)' })).toBeInTheDocument();
+});

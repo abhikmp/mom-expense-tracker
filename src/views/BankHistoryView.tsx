@@ -52,7 +52,7 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
 
   const sorted = getSortedTransactions(transactions);
   const bankTxs = sorted.filter((t) => t.accountId === acc.id);
-  const exportRows = () => sorted.filter(t =>
+  const exportRows = sorted.filter(t =>
     t.accountId === acc.id || effects(t).some(effect => effect.accountId === acc.id));
   const balancePaise = computeAccountBalancePaise(acc, transactions);
 
@@ -66,10 +66,10 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => void exportCsv('bank', exportRows(), acc.id).catch(() => {})}
+            onClick={() => void exportCsv('bank', exportRows, acc.id).catch(() => {})}
           >
             <ShareNetwork size={16} aria-hidden="true" />
-            <span>Export ({bankTxs.length})</span>
+            <span>Export ({exportRows.length})</span>
           </button>
         }
       />

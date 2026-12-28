@@ -55,7 +55,17 @@ export interface AccountEffect {
   deltaPaise: number;
 }
 
+export interface SettlementSnapshot {
+  start: string;
+  principalPaise: number;
+  terms: FdTerms;
+  fundingRevision: number;
+  heldPaise: number;
+  payments: { id: string; due: string; revision: number; retainedPaise: number }[];
+}
+
 export interface FdTransaction {
+  settlement?: SettlementSnapshot;
   depositId: string;
   kind: 'funding' | 'interest' | 'withdrawal' | 'renewal' | 'reversal';
   effects: AccountEffect[];
@@ -65,7 +75,7 @@ export interface FdTransaction {
   early?: boolean;
   reversalOf?: string;
   reversedOn?: string;
-  history?: { date: string; previous: Transaction }[];
+  history?: { date: string; previous: Transaction; fundingTerms?: FdTerms }[];
 }
 
 export interface FdState {

@@ -254,3 +254,106 @@ it('round trips corrected and reversed renewals and withdrawals with their snaps
     expect(valid(revised)).toBe(false);
   }
 });
+
+const retained = { ...sixPayments, terms: { ...sixPayments.terms, recipientId: null } };
+const posted = postDue(fund(empty, { deposit: retained, newAccount: { ...fd, fd: retained.terms } }, today), today);
+const beforeClose = review(posted, { type: 'payment', paymentId: posted.payments[0].id,
+  status: 'pending', included: false }, today).next;
+const closed = review(beforeClose, { type: 'closeEarly', settlements: [{ depositId: retained.id,
+  date: today, amountPaise: 5000000, destinationId: savings.id }] }, today).next;
+const mixed = review(closed, { type: 'payment', paymentId: posted.payments[1].id,
+  status: 'pending', included: false }, today).next;
+
+it('uses the five credits held between two same-day pending reviews', () => {
+  expect(valid(mixed)).toBe(true);
+  expect(mixed.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!.effects[0].deltaPaise).toBe(-5150000);
+});
+
+it.each([5120000, 5180000])('rejects the wrong same-day debit %i even with a balanced difference', debit => {
+  const state = structuredClone(mixed);
+  const tx = state.transactions.find(t => t.fd?.kind === 'withdrawal')!;
+  tx.fd!.effects[0].deltaPaise = -debit;
+  tx.fd!.differencePaise = tx.amountPaise - debit;
+  expect(valid(state)).toBe(false);
+});
+
+it('keeps twelve-month maturity after a later six-month correction', () => {
+  const replacement = { terms: { ...annual50k.terms, termMonths: 6 } };
+  const state = review(renewed, { type: 'correct', depositId: annual50k.id, replacement }, '2027-04-02').next;
+  expect(valid(state)).toBe(true);
+  const tx = state.transactions.find(t => t.id === 'renew')!;
+  tx.date = state.deposits[0].closedOn = state.deposits[1].start = today;
+  tx.amountPaise = state.deposits[1].principalPaise = 5175000;
+  tx.fd!.effects[0].deltaPaise = -5175000;
+  tx.fd!.effects[1].deltaPaise = 5175000;
+  expect(valid(state)).toBe(false);
+  const withdrawal = review(early, { type: 'correct', depositId: annual50k.id, replacement }, maturity).next;
+  expect(valid(withdrawal)).toBe(true);
+  withdrawal.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!.early = false;
+  expect(valid(withdrawal)).toBe(false);
+});
+
+it('refreshes settlement inputs on correction and validates both versions after reversal', () => {
+  const settlementId = mixed.deposits[0].settlementId!;
+  const corrected = review(mixed, { type: 'correct', settlementId, replacement: { amountPaise: 5120000 } }, today).next;
+  const reversed = review(corrected, { type: 'reverse', settlementId }, today).next;
+  for (const state of [corrected, reversed]) {
+    expect(valid(state)).toBe(true);
+    const movement = state.transactions.find(t => t.id === settlementId)!.fd!;
+    expect(movement.settlement?.heldPaise).toBe(5120000);
+    const previous = movement.history![0].previous.fd!;
+    expect(previous.settlement?.heldPaise).toBe(5150000);
+    previous.settlement!.payments[1].retainedPaise = 0;
+    expect(valid(state)).toBe(false);
+  }
+});
+
+it('rejects absent, malformed and inconsistent settlement inputs', () => {
+  const state = structuredClone(renewed);
+  const movement = state.transactions.find(t => t.id === 'renew')!.fd!;
+  const snapshot = movement.settlement!;
+  for (const patch of [{ start: today }, { principalPaise: 1 }, { heldPaise: 1 },
+    { terms: { ...annual50k.terms, termMonths: 6 } }, { payments: [] }, { payments: null },
+    { payments: [{ ...snapshot?.payments[0], revision: 99 }] }]) {
+    Object.assign(movement, { settlement: { ...snapshot, ...patch } });
+    expect(valid(state)).toBe(false);
+  }
+  delete movement.settlement;
+  expect(valid(state)).toBe(false);
+});
+
+it('uses the intermediate contract when terms change both before and after settlement', () => {
+  const short = review(annual, { type: 'correct', depositId: annual50k.id,
+    replacement: { terms: { ...annual50k.terms, termMonths: 6 } } }, today).next;
+  const paid = review(short, { type: 'settle', depositId: annual50k.id,
+    amountPaise: 5175000, destinationId: savings.id }, today).next;
+  const changed = review(paid, { type: 'correct', depositId: annual50k.id,
+    replacement: { terms: { ...annual50k.terms, termMonths: 9 } } }, today).next;
+  expect(valid(changed)).toBe(true);
+  const tx = changed.transactions.find(t => t.fd?.kind === 'withdrawal')!;
+  expect(tx.fd!.settlement!.fundingRevision).toBe(1);
+  tx.fd!.settlement!.terms.termMonths = 9;
+  tx.fd!.early = true;
+  expect(valid(changed)).toBe(false);
+});
+
+it('checks historical scheduled amounts even when debit, difference and snapshot agree', () => {
+  const state = structuredClone(mixed);
+  const movement = state.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!;
+  const payment = state.payments[1];
+  payment.originalEstimatePaise = payment.history[0].estimatedPaise = 1;
+  movement.settlement!.payments[1].retainedPaise = 1;
+  movement.settlement!.heldPaise = 5120001;
+  movement.effects[0].deltaPaise = -5120001;
+  movement.differencePaise = -120001;
+  expect(valid(state)).toBe(false);
+});
+
+it('checks the original term against the fixed scheme despite matching altered history', () => {
+  const state = review(early, { type: 'correct', depositId: annual50k.id,
+    replacement: { terms: { ...annual50k.terms, termMonths: 8 } } }, maturity).next;
+  const funding = state.transactions.find(t => t.fd?.kind === 'funding')!.fd!;
+  const movement = state.transactions.find(t => t.fd?.kind === 'withdrawal')!.fd!;
+  movement.settlement!.terms.termMonths = funding.history![0].fundingTerms!.termMonths = 10;
+  expect(valid(state)).toBe(false);
+});
