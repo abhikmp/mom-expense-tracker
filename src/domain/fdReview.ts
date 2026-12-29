@@ -487,6 +487,7 @@ function reverse(draft: Draft, cmd: Command<'reverse'>) {
     if (successor) reverseDeposit(draft, successor);
     reverseMovement(draft, tx);
     delete d.closedOn;
+    (d.reversedSettlementIds ??= []).push(tx.id);
     delete d.settlementId;
     delete d.successorId;
   }

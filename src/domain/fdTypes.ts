@@ -25,6 +25,8 @@ export interface FdDeposit {
   }[];
   closedOn?: string;
   settlementId?: string;
+  // Reversal order is independent of backdated closures and same-day timestamps.
+  reversedSettlementIds?: string[];
   successorId?: string;
   reversedOn?: string;
 }

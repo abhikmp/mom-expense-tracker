@@ -213,7 +213,7 @@ it('corrects a renewal explicitly and reverses all successor effects before fund
   expect(changed.deposits[1]).toMatchObject({ start: '2027-04-11', principalPaise: 5300000, fundingId: settlementId });
   expect(changed.payments.filter(p => p.depositId === monthly50k.id).map(p => p.due)).toEqual(['2027-05-11']);
   const reopened = review(changed, { type: 'reverse', settlementId }, later).next;
-  expect(reopened.deposits[0]).toEqual(annual50k);
+  expect(reopened.deposits[0]).toEqual({ ...annual50k, reversedSettlementIds: [settlementId] });
   expect(computeAccountBalancePaise(reopened.accounts[2], reopened.transactions)).toBe(0);
   expect(() => review(reopened, { type: 'reverse', settlementId }, later)).toThrow();
   const reversed = review(reopened, { type: 'reverse', depositId: annual50k.id }, later).next;

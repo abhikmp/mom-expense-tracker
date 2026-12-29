@@ -78,6 +78,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
   const occupied = new Map<string, Set<string>>();
   const reversals = new Set<string>();
   const unusedDiscards = new Set<string>();
+  const nextSettlement = new Map<string, string | undefined>();
 
   function terms(t: FdTerms) {
     return t && positive(t.rateBps) && positive(t.termMonths) && t.termMonths < 120000 &&
@@ -102,6 +103,18 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
       const history = funding.fd.history;
       const original = history?.length ? history[0].fundingTerms : d.terms;
       if (!original || !sameTerms(original, { ...account.fd, recipientId: original.recipientId })) return false;
+    }
+    if (d.reversedSettlementIds !== undefined) {
+      const ids = d.reversedSettlementIds;
+      if (!Array.isArray(ids)) return false;
+      for (const [i, id] of ids.entries()) {
+        const prior = movements.get(id)?.fd;
+        if (!prior?.reversedOn || prior.depositId !== d.id || nextSettlement.has(id) ||
+            (prior.kind !== 'withdrawal' && prior.kind !== 'renewal')) return false;
+        const next = ids[i + 1] ?? d.settlementId;
+        if (next && prior.reversedOn > (movements.get(next)?.createdAt?.slice(0, 10) ?? '')) return false;
+        nextSettlement.set(id, next);
+      }
     }
     if (d.discardedPayments !== undefined) {
       if (!Array.isArray(d.discardedPayments)) return false;
@@ -288,6 +301,14 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
       let reclosureRevision: number | undefined;
       if (!continued && p.reclosureId !== undefined) {
         if (next || !fd.reversedOn || fd.reversedOn > removedOn || p.reclosureId === tx.id) return false;
+        // A credit can survive several reversals. The first settlement without
+        // it must be the linked reclosure, even when all revisions coincide.
+        let id = nextSettlement.get(tx.id);
+        while (id && id !== p.reclosureId) {
+          if (!movements.get(id)?.fd?.settlement?.payments.some(row => row.id === p.id)) return false;
+          id = nextSettlement.get(id);
+        }
+        if (!id) return false;
         const target = movements.get(p.reclosureId);
         const first = target?.fd?.history?.[0]?.previous ?? target;
         const snapshot = first?.fd?.settlement;
@@ -410,6 +431,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
             first.accountId !== d.accountId || first.deltaPaise >= 0 || last.deltaPaise !== amount ||
             !isSafeInt(fd.differencePaise) || fd.differencePaise !== amount + first.deltaPaise ||
             typeof fd.early !== 'boolean' || !historical && !fd.reversedOn && d.settlementId !== tx.id) return false;
+        if (fd.reversedOn && !nextSettlement.has(tx.id)) return false;
         if (!matchesSettlement(tx, d, historical)) return false;
         if (fd.kind === 'withdrawal') return savings(last.accountId);
         const successor = fd.linkedDepositId && contracts.get(fd.linkedDepositId);

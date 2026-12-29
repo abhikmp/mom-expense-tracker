@@ -383,15 +383,16 @@ it('restores October discarded at September reclosure before a principal correct
   }
 });
 
-function repeatedClosure() {
+function repeatedClosure(correctPrincipal = true) {
   const close = (state: FdState, date: string) => review(state, { type: 'closeEarly',
     settlements: [{ depositId: retained.id, date, amountPaise: 5000000, destinationId: savings.id }] }, today).next;
   const reverse = (state: FdState) => review(state, { type: 'reverse',
     settlementId: state.deposits[0].settlementId! }, today).next;
   const september = close(posted, '2026-09-01');
   const october = close(reverse(september), today);
-  const corrected = review(reverse(october), { type: 'correct', depositId: retained.id,
-    replacement: { principalPaise: 4900000 } }, today).next;
+  const reopened = reverse(october);
+  const corrected = correctPrincipal ? review(reopened, { type: 'correct', depositId: retained.id,
+    replacement: { principalPaise: 4900000 } }, today).next : reopened;
   return { state: close(corrected, '2026-09-01'), firstId: september.deposits[0].settlementId! };
 }
 
@@ -407,6 +408,28 @@ it('restores October recalculated between two same-day September closures', asyn
   } finally {
     db.close();
   }
+});
+
+it('requires the later September withdrawal when every same-day settlement has revision zero', () => {
+  const { state, firstId } = repeatedClosure(false);
+  const discarded = state.deposits[0].discardedPayments![0];
+  expect(discarded.reclosureId).toBe(state.deposits[0].settlementId);
+  expect(discarded.revisions).toMatchObject([{ estimatedPaise: 30000 }]);
+  expect(valid(state)).toBe(true);
+
+  discarded.reclosureId = firstId;
+  expect(valid(state)).toBe(false);
+});
+
+it('rejects skipping the actual reclosure for a still later identical withdrawal', () => {
+  const { state } = repeatedClosure(false);
+  const reopened = review(state, { type: 'reverse', settlementId: state.deposits[0].settlementId! }, today).next;
+  const later = review(reopened, { type: 'closeEarly', settlements: [{
+    depositId: retained.id, date: '2026-09-01', amountPaise: 5000000, destinationId: savings.id,
+  }] }, today).next;
+  expect(valid(later)).toBe(true);
+  later.deposits[0].discardedPayments![0].reclosureId = later.deposits[0].settlementId;
+  expect(valid(later)).toBe(false);
 });
 
 it('rejects an earlier, missing or unknown reclosure even with matching dates', () => {
