@@ -102,6 +102,21 @@ async function assertExpectedEpoch(
   }
 }
 
+export function lockRevision(record: SecurityRecord): string;
+export function lockRevision(record: SecurityRecord | null): string | null;
+export function lockRevision(record: SecurityRecord | null): string | null {
+  return record?.revision ?? record?.updatedAt ?? null;
+}
+
+async function assertExpectedLock(
+  securityStore: { get: (key: typeof SECURITY_KEY) => Promise<SecurityStoreValue | undefined> },
+  expectedLock?: string | null
+): Promise<void> {
+  if (expectedLock === undefined) return;
+  const lock = await securityStore.get(SECURITY_KEY);
+  if (lockRevision(isSecurityLockRecord(lock) ? lock : null) !== expectedLock) throw new StaleDataError();
+}
+
 function cloneDefaultSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
@@ -274,10 +289,7 @@ export function applyFdAtomic(
 ): Promise<AppDbState> {
   return writeState(db, async tx => {
     await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
-    if (expectedLock !== undefined) {
-      const lock = await tx.objectStore('security').get(SECURITY_KEY);
-      if ((isSecurityLockRecord(lock) ? lock.updatedAt : null) !== expectedLock) throw new StaleDataError();
-    }
+    await assertExpectedLock(tx.objectStore('security'), expectedLock);
     const state = await readState(tx);
     const { accounts, transactions, deposits, payments } = state;
     let preview;
@@ -685,10 +697,12 @@ export async function loadSecurityRecord(
  */
 export async function saveSecurityRecord(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  record: SecurityRecord
+  record: SecurityRecord,
+  expectedLock?: string
 ): Promise<void> {
   const tx = db.transaction('security', 'readwrite');
   const store = tx.objectStore('security');
+  await assertExpectedLock(store, expectedLock);
   await Promise.all([store.put(record), store.delete(SECURITY_THROTTLE_KEY)]);
   await tx.done;
 }
@@ -730,10 +744,12 @@ export async function recordFailedAttemptAtomic(
   target: 'pin' | 'master',
   nowMs: number = Date.now(),
   maxAttempts: number = MAX_FAILED_AUTH_ATTEMPTS,
-  cooldownMs: number = AUTH_COOLDOWN_MS
+  cooldownMs: number = AUTH_COOLDOWN_MS,
+  expectedLock?: string
 ): Promise<SecurityThrottleRecord> {
   const tx = db.transaction('security', 'readwrite');
   const store = tx.objectStore('security');
+  await assertExpectedLock(store, expectedLock);
   const current = normalizeThrottleRecord(await store.get(SECURITY_THROTTLE_KEY));
 
   let next: SecurityThrottleRecord;
@@ -764,10 +780,12 @@ export async function recordFailedAttemptAtomic(
  */
 export async function clearSecurityThrottle(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  scope: 'all' | 'pin' | 'master' = 'all'
+  scope: 'all' | 'pin' | 'master' = 'all',
+  expectedLock?: string
 ): Promise<SecurityThrottleRecord> {
   const tx = db.transaction('security', 'readwrite');
   const store = tx.objectStore('security');
+  await assertExpectedLock(store, expectedLock);
   if (scope === 'all') {
     await store.delete(SECURITY_THROTTLE_KEY);
     await tx.done;
@@ -798,10 +816,12 @@ export async function clearSecurityThrottle(
  * Removes the persisted PIN/Master Password security lock and throttle records.
  */
 export async function deleteSecurityRecord(
-  db: IDBPDatabase<MomExpenseDbSchema>
+  db: IDBPDatabase<MomExpenseDbSchema>,
+  expectedLock?: string
 ): Promise<void> {
   const tx = db.transaction('security', 'readwrite');
   const store = tx.objectStore('security');
+  await assertExpectedLock(store, expectedLock);
   await Promise.all([store.delete(SECURITY_KEY), store.delete(SECURITY_THROTTLE_KEY)]);
   await tx.done;
 }
@@ -843,10 +863,12 @@ export async function restoreDeletedTransactionAtomic(
  */
 export async function clearAllDataAtomic(
   db: IDBPDatabase<MomExpenseDbSchema>,
-  expectedEpoch?: string
+  expectedEpoch?: string,
+  expectedLock?: string | null
 ): Promise<AppDbState> {
   return writeState(db, async tx => {
     await assertExpectedEpoch(tx.objectStore('security'), expectedEpoch);
+    await assertExpectedLock(tx.objectStore('security'), expectedLock);
     const accountsStore = tx.objectStore('accounts');
     const categoriesStore = tx.objectStore('categories');
     const transactionsStore = tx.objectStore('transactions');

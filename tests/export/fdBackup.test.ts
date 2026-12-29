@@ -61,6 +61,20 @@ it('rejects orphan and duplicate credits and preserves storage after a broken tr
   } finally { db.close(); }
 });
 
+it('protects passbook identifiers, account names and both kinds of notes', () => {
+  const deposit = { ...sixPayments, id: '=1+1' };
+  const account = { ...savings, name: '+Savings' };
+  const state = postDue(fund({ ...empty, accounts: [account] },
+    { deposit, newAccount: fd, sourceId: account.id }, today), today);
+  state.payments[0].note = '@payment';
+  state.transactions[0].note = '-funding';
+  const csv = buildPassbookCsv(state, fd.id);
+  expect(csv).toContain(`,Interest,"'=1+1",`);
+  expect(csv).toContain(`,"'+Savings",300.00,Scheme,"'@payment"`);
+  expect(csv).toContain(`,FD funding,"'=1+1",`);
+  expect(csv).toContain(`,Scheme,50000.00,"'+Savings","'-funding"`);
+});
+
 it('exports one row per payment with actuals and net account balances', () => {
   const passbookCsv = buildPassbookCsv(original, fd.id);
   expect(passbookCsv).toContain('Already included');

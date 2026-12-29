@@ -37,10 +37,9 @@ export function buildPassbookCsv(state: FdState, accountId: string): string {
   const names = new Map(state.accounts.map(a => [a.id, a.deleted ? a.name + ' (Deleted)' : a.name]));
   const deposits = new Map(state.deposits.filter(d => d.accountId === accountId).map(d => [d.id, d]));
   const transactions = new Map(state.transactions.map(tx => [tx.id, tx]));
-  const money = formatDecimalRupeesPlain;
   const header = ['Date', 'Event', 'Deposit', 'Due', 'Status', 'Estimate', 'Actual', 'Destination',
     'Balance Effect', 'Source', 'Note'];
-  const rows: string[][] = [];
+  const rows: [string, ...(string | number)[]][] = [];
   for (const payment of state.payments) {
     const deposit = deposits.get(payment.depositId);
     if (!deposit) continue;
@@ -49,9 +48,9 @@ export function buildPassbookCsv(state: FdState, accountId: string): string {
     const p = deposit.reversedOn ? payment.history.at(-1)! : payment;
     const tx = p.transactionId ? transactions.get(p.transactionId) : undefined;
     const status = p.included && p.status === 'confirmed' ? 'Confirmed (Already included)' : paymentLabels[p.status];
-    rows.push([p.actualDate ?? tx?.date ?? p.due, 'Interest', payment.depositId, p.due, status, money(p.estimatedPaise),
-      p.actualPaise === undefined ? '' : money(p.actualPaise), names.get(p.recipientId ?? accountId) ?? '',
-      money(tx ? effects(tx)[0]?.deltaPaise ?? 0 : 0), names.get(accountId) ?? '', p.note ?? tx?.note ?? '']);
+    rows.push([p.actualDate ?? tx?.date ?? p.due, 'Interest', payment.depositId, p.due, status, p.estimatedPaise,
+      p.actualPaise === undefined ? '' : p.actualPaise, names.get(p.recipientId ?? accountId) ?? '',
+      tx ? effects(tx)[0]?.deltaPaise ?? 0 : 0, names.get(accountId) ?? '', p.note ?? tx?.note ?? '']);
   }
   // The opening entry carries all allocated shares. Linked credits above carry only the remainder.
   for (const tx of state.transactions) {
@@ -64,18 +63,18 @@ export function buildPassbookCsv(state: FdState, accountId: string): string {
     const source = fd.reversalOf ? second : first;
     const paymentId = fd.paymentId ?? (fd.reversalOf && transactions.get(fd.reversalOf)?.fd?.paymentId);
     const delta = effects(tx).filter(e => e.accountId === accountId).reduce((sum, e) => sum + e.deltaPaise, 0);
-    rows.push([tx.date, event, fd.depositId, '', fd.reversedOn ? 'Reversed' : '', '', money(tx.amountPaise),
-      destination ? names.get(destination.accountId) ?? '' : '', money(paymentId ? first?.deltaPaise ?? 0 : delta),
+    rows.push([tx.date, event, fd.depositId, '', fd.reversedOn ? 'Reversed' : '', '', tx.amountPaise,
+      destination ? names.get(destination.accountId) ?? '' : '', paymentId ? first?.deltaPaise ?? 0 : delta,
       second ? names.get(source.accountId) ?? '' : '', tx.note]);
   }
   for (const d of deposits.values()) {
     const maturity = anniversary(d.start, d.terms.termMonths);
     if (maturity <= (d.closedOn ?? getTodayLocalISO())) {
-      rows.push([maturity, 'Maturity', d.id, '', '', '', '', '', '0.00', '', '']);
+      rows.push([maturity, 'Maturity', d.id, '', '', '', '', '', 0, '', '']);
     }
   }
   rows.sort((a, b) => b[0].localeCompare(a[0]));
-  return UTF8_BOM + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n');
+  return UTF8_BOM + [header, ...rows].map(csvRow).join('\r\n');
 }
 
 export function downloadPassbook(state: FdState, account: BankAccount) {
@@ -107,11 +106,18 @@ function getTransactionsFilename(
 }
 
 /**
- * Escapes a single CSV cell according to RFC 4180 (quoting commas, quotes, CR, and LF).
+ * Mark formula-like text before escaping it for CSV. Quoting alone does not stop spreadsheet evaluation.
  */
 export function csvCell(val: unknown): string {
   const s = String(val ?? '');
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const formulaLike = /^[\t\r\n]|^[\s\p{Cc}\p{Cf}]*[=+\-@＝＋－＠]/u.test(s);
+  const text = formulaLike ? "'" + s : s;
+  return formulaLike || /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// Numeric columns are integer paise. Text, even when it looks like a number, goes through csvCell.
+function csvRow(cells: (string | number)[]): string {
+  return cells.map(cell => typeof cell === 'number' ? formatDecimalRupeesPlain(cell) : csvCell(cell)).join(',');
 }
 
 /**
@@ -132,19 +138,17 @@ export function buildTransactionsCsv(
     const signedPaise = effects(tx).filter(e => !bankId || e.accountId === bankId).reduce((sum, effect) => sum + effect.deltaPaise, 0);
     const categoryName = tx.type === 'expense' ? (cat ? cat.name : 'Other') : '';
 
-    return [
+    return csvRow([
       tx.date,
       tx.fd ? 'FD ' + tx.fd.kind : tx.type,
       bankId && signedPaise !== 0 ? (signedPaise > 0 ? 'incoming' : 'outgoing') : tx.direction,
       acc ? (acc.deleted ? `${acc.name} (Deleted)` : acc.name) : 'Unknown',
       categoryName,
       tx.mode || '',
-      formatDecimalRupeesPlain(tx.amountPaise),
-      formatDecimalRupeesPlain(signedPaise),
+      tx.amountPaise,
+      signedPaise,
       tx.note || '',
-    ]
-      .map(csvCell)
-      .join(',');
+    ]);
   });
 
   return UTF8_BOM + [TX_HEADER.join(','), ...rows].join('\r\n');
@@ -160,17 +164,13 @@ export function buildBalancesCsv(
 ): string {
   const rows = accounts
     .filter((acc) => !acc.deleted)
-    .map((acc) =>
-    [
+    .map((acc) => csvRow([
       acc.fd ? acc.name + ' (FD)' : acc.name,
       acc.archived ? 'Archived' : 'Active',
-      formatDecimalRupeesPlain(acc.startingBalancePaise),
-      formatDecimalRupeesPlain(computeAccountBalancePaise(acc, transactions)),
+      acc.startingBalancePaise,
+      computeAccountBalancePaise(acc, transactions),
       asOfDate,
-    ]
-      .map(csvCell)
-      .join(',')
-  );
+    ]));
 
   return UTF8_BOM + [BAL_HEADER.join(','), ...rows].join('\r\n');
 }

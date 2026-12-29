@@ -64,6 +64,7 @@ export interface SaltedHash {
 
 export interface SecurityRecord {
   key: 'lock';
+  revision?: string;
   pinHash: SaltedHash;
   masterPasswordHash: SaltedHash;
   updatedAt: string;

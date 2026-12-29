@@ -85,6 +85,16 @@ const TRANSACTIONS: Transaction[] = [
 ];
 
 describe('csvCell', () => {
+  it.each(['=1+1', '+1', '-1', '@name', '\ttext', '\rtext', '\ntext', '  =1', '\uFEFF+1', '＝1', '＋1', '－1', '＠name'])(
+    'exports %j as spreadsheet text', value => {
+      expect(csvCell(value)).toBe(`"'${value}"`);
+    }
+  );
+
+  it('escapes embedded delimiters and quotes after protecting the text', () => {
+    expect(csvCell('=SUM(1,2) & "x"')).toBe(`"'=SUM(1,2) & ""x"""`);
+  });
+
   it('escapes commas, quotes, CR, and LF according to RFC 4180', () => {
     expect(csvCell('plain')).toBe('plain');
     expect(csvCell(null)).toBe('');
@@ -97,6 +107,16 @@ describe('csvCell', () => {
 });
 
 describe('buildTransactionsCsv', () => {
+  it('protects account names, categories and notes while keeping amounts numeric', () => {
+    const accounts = [{ ...ACCOUNTS[0], name: '=1+1', startingBalancePaise: 0 }];
+    const categories = [{ ...CATEGORIES[0], name: '@Gifts' }];
+    const transactions = [{ ...TRANSACTIONS[0], note: '-45.50' }];
+    expect(buildTransactionsCsv(transactions, accounts, categories))
+      .toContain(`,"'=1+1","'@Gifts",GPay,45.50,-45.50,"'-45.50"`);
+    expect(buildBalancesCsv(accounts, transactions, '2026-11-26'))
+      .toContain(`"'=1+1",Active,0.00,-45.50,2026-11-26`);
+  });
+
   it('starts with UTF-8 BOM, uses CRLF, and has exact header', () => {
     const csv = buildTransactionsCsv(TRANSACTIONS, ACCOUNTS, CATEGORIES);
     expect(csv.startsWith('\uFEFF')).toBe(true);

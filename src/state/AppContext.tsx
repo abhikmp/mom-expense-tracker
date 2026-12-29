@@ -44,6 +44,7 @@ import {
   deleteTransactionAtomic,
   loadAppState,
   loadSecurityRecord,
+  lockRevision,
   loadSecurityThrottle,
   markBackupOrExportCompleted,
   openAppDb,
@@ -63,6 +64,12 @@ import {
 } from '../storage/db';
 
 export type NewTransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
+
+const STALE_CREDENTIALS = { ok: false, error: 'Lock settings changed. Please try again.' } as const;
+
+type AuthResult =
+  | { ok: true; record: SecurityRecord | null; generation: number }
+  | { ok: false; error: string };
 
 export type PinModalMode = 'unlock' | 'forgot-master' | 'reset-pin' | 'setup' | 'change' | 'disable';
 
@@ -254,11 +261,16 @@ export function AppProvider({
   const undoInFlightRef = useRef(false);
   const securityRecordRef = useRef<SecurityRecord | null>(null);
   const isUnlockedRef = useRef(false);
+  const sessionGeneration = useRef(0);
+  const dataRefreshVersion = useRef(0);
+  const recoveryGrant = useRef<SecurityRecord | null>(null);
   const pendingUndoEpochRef = useRef(0);
   const viewRef = useRef<ViewId>(view);
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
 
   const updateUnlocked = useCallback((next: boolean) => {
+    sessionGeneration.current += 1;
+    recoveryGrant.current = null;
     isUnlockedRef.current = next;
     setIsUnlocked(next);
     if (!next) {
@@ -490,6 +502,7 @@ export function AppProvider({
   }, []);
 
   const closePinModal = useCallback(() => {
+    recoveryGrant.current = null;
     setPinModalMode(null);
   }, []);
 
@@ -514,6 +527,7 @@ export function AppProvider({
   );
 
   const applyCrossTabDataSync = useCallback((loaded: AppDbState) => {
+    dataRefreshVersion.current += 1;
     pendingUndoEpochRef.current += 1;
     setLastDeletion(null);
     setStatusToast(null);
@@ -539,6 +553,7 @@ export function AppProvider({
   }, []);
 
   const applyDataRefresh = useCallback((loaded: AppDbState, invalidateUndo = true) => {
+    dataRefreshVersion.current += 1;
     if (invalidateUndo) {
       pendingUndoEpochRef.current += 1;
       setLastDeletion(null);
@@ -570,58 +585,68 @@ export function AppProvider({
     }
   }, []);
 
+  const observeSecurityRecord = useCallback((latest: SecurityRecord | null) => {
+    if (lockRevision(latest) === lockRevision(securityRecordRef.current)) return;
+    securityRecordRef.current = latest;
+    setSecurityRecord(latest);
+    updateUnlocked(false);
+    backgroundedAtRef.current = null;
+    if (!latest) {
+      setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+      return;
+    }
+    pendingUndoEpochRef.current += 1;
+    setLastDeletion(null);
+    setPinModalMode((prev) =>
+      prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
+        ? null
+        : prev
+    );
+    if (viewRef.current === 'fd' || viewRef.current === 'bank-tx' || viewRef.current === 'all') {
+      setView('home');
+      setSelectedBankId(null);
+    }
+  }, [updateUnlocked]);
+
   const syncSecurityFromDb = useCallback(
     async (forceDataReload: boolean = false, resume = false): Promise<SecurityRecord | null> => {
       const db = await getDb();
-      const [latest, latestThrottle, latestEpoch] = await Promise.all([
-        loadSecurityRecord(db),
-        loadSecurityThrottle(db),
-        loadDataEpoch(db),
-      ]);
-      const current = securityRecordRef.current;
-      const epochChanged = latestEpoch !== dataEpochRef.current;
+      while (true) {
+        const generation = sessionGeneration.current;
+        const [latest, latestThrottle, latestEpoch] = await Promise.all([
+          loadSecurityRecord(db),
+          loadSecurityThrottle(db),
+          loadDataEpoch(db),
+        ]);
+        // A delayed response may predate a local credential change or a newer tab sync.
+        if (generation !== sessionGeneration.current) continue;
+        const current = securityRecordRef.current;
+        const epochChanged = latestEpoch !== dataEpochRef.current;
 
-      // Enforce a new lock before catch-up can fail. Keep an old lock until reset data loads.
-      if (latest && (!current || current.updatedAt !== latest.updatedAt)) {
-        pendingUndoEpochRef.current += 1;
-        securityRecordRef.current = latest;
-        setSecurityRecord(latest);
-        updateUnlocked(false);
-        backgroundedAtRef.current = null;
-        setLastDeletion(null);
-        setPinModalMode((prev) =>
-          prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
-            ? null
-            : prev
-        );
-        if (viewRef.current === 'fd' || viewRef.current === 'bank-tx' || viewRef.current === 'all') {
-          setView('home');
-          setSelectedBankId(null);
+        // Enforce a new lock before catch-up can fail. Keep an old lock until reset data loads.
+        if (latest) observeSecurityRecord(latest);
+        applyThrottleState(latestThrottle);
+        if (epochChanged || forceDataReload || resume) {
+          const refreshVersion = dataRefreshVersion.current;
+          const refreshGeneration = sessionGeneration.current;
+          const loaded = await loadAppState(db, getTodayLocalISO());
+          if (refreshVersion !== dataRefreshVersion.current ||
+              refreshGeneration !== sessionGeneration.current || loaded.dataEpoch !== latestEpoch) {
+            continue;
+          }
+          if (loaded.dataEpoch !== dataEpochRef.current) {
+            applyCrossTabDataSync(loaded);
+          } else {
+            applyDataRefresh(loaded, forceDataReload || lockRevision(current) !== lockRevision(latest));
+          }
+          setStorageError(null);
+          if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
         }
+        if (!latest) observeSecurityRecord(null);
+        return latest;
       }
-
-      applyThrottleState(latestThrottle);
-      if (epochChanged || forceDataReload || resume) {
-        const loaded = await loadAppState(db, getTodayLocalISO());
-        if (loaded.dataEpoch !== dataEpochRef.current) {
-          applyCrossTabDataSync(loaded);
-        } else {
-          applyDataRefresh(loaded, forceDataReload || current?.updatedAt !== latest?.updatedAt);
-        }
-        setStorageError(null);
-        if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
-      }
-
-      if (!latest && current !== null) {
-        securityRecordRef.current = null;
-        setSecurityRecord(null);
-        updateUnlocked(false);
-        backgroundedAtRef.current = null;
-        setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
-      }
-      return latest;
     },
-    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, updateUnlocked]
+    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, observeSecurityRecord]
   );
 
   useEffect(() => {
@@ -766,7 +791,7 @@ export function AppProvider({
       const db = await getDb();
       if (loading || checkIsLocked()) throw new Error('Unlock to save FD changes.');
       const next = await applyFdAtomic(db, command, getTodayLocalISO(), dataEpoch, revision,
-        securityRecordRef.current?.updatedAt ?? null);
+        lockRevision(securityRecordRef.current));
       applyDataRefresh(next);
       if (command.type === 'delete' && !checkIsLocked()) {
         const funding = transactions.find(tx => tx.fd?.depositId === command.depositId && tx.fd.kind === 'funding')!;
@@ -959,203 +984,134 @@ export function AppProvider({
     }
   }, [checkIsLocked, getDb, lastDeletion, lastDeletedTx, commitFd, previewFd, showToast, syncSecurityFromDb]);
 
-  const verifyCurrentPin = useCallback(
-    async (
-      pin: string,
-      wrongPinMessage: string
-    ): Promise<
-      { ok: true; record: SecurityRecord; hasThrottle: boolean } | { ok: false; error: string }
-    > => {
-      if (pinCooldownUntil > Date.now()) {
-        const remainingSec = Math.ceil((pinCooldownUntil - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Too many wrong PINs. Wait ${remainingSec} seconds and try again.`,
-        };
-      }
-      const check = validatePin(pin);
-      if (!check.valid) {
-        return { ok: false, error: check.error };
-      }
-      try {
-        const db = await getDb();
-        const [latestRecord, latestThrottle] = await Promise.all([
-          loadSecurityRecord(db),
-          loadSecurityThrottle(db),
-        ]);
-        if (latestRecord?.updatedAt !== securityRecordRef.current?.updatedAt) {
-          securityRecordRef.current = latestRecord;
-          setSecurityRecord(latestRecord);
-        }
-        applyThrottleState(latestThrottle);
-        if (!latestRecord) {
-          return { ok: false, error: 'PIN lock is not set up.' };
-        }
-        if (latestThrottle.pinCooldownUntil > Date.now()) {
-          const remainingSec = Math.ceil((latestThrottle.pinCooldownUntil - Date.now()) / 1000);
-          return {
-            ok: false,
-            error: `Too many wrong PINs. Wait ${remainingSec} seconds and try again.`,
-          };
-        }
-        const matched = await verifySecret(pin, latestRecord.pinHash);
-        if (!matched) {
-          const updatedThrottle = await recordFailedAttemptAtomic(db, 'pin');
-          applyThrottleState(updatedThrottle);
-          postSecurityChanged();
-          if (updatedThrottle.failedPinAttempts >= 5) {
-            return {
-              ok: false,
-              error: 'Too many wrong PINs. Please wait 30 seconds or use your Master Password.',
-            };
-          }
-          return { ok: false, error: wrongPinMessage };
-        }
-        const hasThrottle =
-          latestThrottle.failedPinAttempts > 0 ||
-          latestThrottle.pinCooldownUntil > 0 ||
-          latestThrottle.failedMasterAttempts > 0 ||
-          latestThrottle.masterCooldownUntil > 0;
-        return { ok: true, record: latestRecord, hasThrottle };
-      } catch {
-        return { ok: false, error: 'Could not verify credentials. Please try again.' };
-      }
-    },
-    [applyThrottleState, getDb, pinCooldownUntil, postSecurityChanged]
-  );
+  const rejectStaleCredentials = useCallback(async () => {
+    updateUnlocked(false);
+    setPinModalMode(null);
+    await syncSecurityFromDb().catch(() => setStorageError(STORAGE_REFRESH_ERROR));
+    return STALE_CREDENTIALS;
+  }, [syncSecurityFromDb, updateUnlocked]);
 
-  const verifyPinAndUnlock = useCallback(
-    async (pin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(pin, 'Incorrect PIN. Please try again.');
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
+  const verifyCredentials = useCallback(async (
+    target: 'pin' | 'master',
+    secret: string,
+    wrongMessage: string,
+    purpose: 'unlock' | 'write' | 'clear'
+  ): Promise<AuthResult> => {
+    const generation = sessionGeneration.current;
+    const cooldown = target === 'pin' ? pinCooldownUntil : masterCooldownUntil;
+    const cooldownError = (until: number) => {
+      const seconds = Math.ceil((until - Date.now()) / 1000);
+      const attempts = target === 'pin' ? 'wrong PINs' : 'wrong attempts';
+      return { ok: false, error: `Too many ${attempts}. Wait ${seconds} seconds and try again.` } as const;
+    };
+    if (cooldown > Date.now()) return cooldownError(cooldown);
+    if (target === 'pin') {
+      const check = validatePin(secret);
+      if (!check.valid) return { ok: false, error: check.error };
+    }
+    try {
+      const db = await getDb();
+      const [record, throttle] = await Promise.all([loadSecurityRecord(db), loadSecurityThrottle(db)]);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!record && securityRecordRef.current) return rejectStaleCredentials();
+      observeSecurityRecord(record);
+      applyThrottleState(throttle);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!record) {
+        return purpose === 'clear'
+          ? { ok: true, record: null, generation }
+          : { ok: false, error: 'PIN lock is not set up.' };
       }
-      if (auth.hasThrottle) {
+      const until = target === 'pin' ? throttle.pinCooldownUntil : throttle.masterCooldownUntil;
+      if (until > Date.now()) return cooldownError(until);
+      if (!secret) return { ok: false, error: 'Please enter your Master Password.' };
+      const matched = await verifySecret(secret, target === 'pin' ? record.pinHash : record.masterPasswordHash);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!matched) {
+        const updated = await recordFailedAttemptAtomic(db, target, undefined, undefined, undefined, lockRevision(record));
+        applyThrottleState(updated);
+        postSecurityChanged();
+        if (target === 'pin' && updated.failedPinAttempts >= 5) {
+          return { ok: false, error: 'Too many wrong PINs. Please wait 30 seconds or use your Master Password.' };
+        }
+        if (target === 'master' && updated.failedMasterAttempts >= 5) {
+          return { ok: false, error: 'Too many wrong attempts. Please wait 30 seconds and try again.' };
+        }
+        return { ok: false, error: wrongMessage };
+      }
+      if (purpose === 'unlock' && (throttle.failedPinAttempts || throttle.pinCooldownUntil ||
+          throttle.failedMasterAttempts || throttle.masterCooldownUntil)) {
         try {
-          const db = await getDb();
-          await clearSecurityThrottle(db, 'all');
+          await clearSecurityThrottle(db, 'all', lockRevision(record));
           postSecurityChanged();
-        } catch {
-          // Best-effort throttle clear after verified unlock
+        } catch (error) {
+          // Throttle cleanup is best-effort. A changed lock always invalidates the result.
+          if (error instanceof StaleDataError) return rejectStaleCredentials();
         }
       }
-      resetThrottleState();
-      backgroundedAtRef.current =
-        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-      updateUnlocked(true);
+      const latest = await loadSecurityRecord(db);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (lockRevision(latest) !== lockRevision(record)) return rejectStaleCredentials();
+      return { ok: true, record, generation };
+    } catch (error) {
+      if (error instanceof StaleDataError) return rejectStaleCredentials();
+      return { ok: false, error: 'Could not verify credentials. Please try again.' };
+    }
+  }, [applyThrottleState, getDb, masterCooldownUntil, observeSecurityRecord, pinCooldownUntil,
+      postSecurityChanged, rejectStaleCredentials]);
+
+  const unlockAfterVerification = useCallback((auth: AuthResult, recovery: boolean) => {
+    if (!auth.ok) return auth;
+    if (!auth.record || auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+    resetThrottleState();
+    backgroundedAtRef.current =
+      document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+    updateUnlocked(true);
+    if (recovery) recoveryGrant.current = auth.record;
+    setPinModalMode(recovery ? 'reset-pin' : null);
+    return { ok: true } as const;
+  }, [resetThrottleState, updateUnlocked]);
+
+  const verifyPinAndUnlock = useCallback(async (pin: string) => {
+    const auth = await verifyCredentials('pin', pin, 'Incorrect PIN. Please try again.', 'unlock');
+    return unlockAfterVerification(auth, false);
+  }, [unlockAfterVerification, verifyCredentials]);
+
+  const verifyMasterAndProceed = useCallback(async (masterPassword: string) => {
+    const auth = await verifyCredentials('master', masterPassword, 'Incorrect Master Password. Please try again.', 'unlock');
+    return unlockAfterVerification(auth, true);
+  }, [unlockAfterVerification, verifyCredentials]);
+
+  // A write can commit before another tab changes the lock or this tab relocks.
+  const confirmLockWrite = useCallback(async (
+    db: IDBPDatabase<MomExpenseDbSchema>,
+    expected: SecurityRecord | null,
+    generation: number
+  ) => {
+    postSecurityChanged();
+    try {
+      const latest = await loadSecurityRecord(db);
+      if (generation === sessionGeneration.current && lockRevision(latest) === lockRevision(expected)) {
+        return true;
+      }
+      if (latest) observeSecurityRecord(latest);
+    } catch {
+      // Keep a committed setup locked even if the confirmation read fails.
+      if (expected && !securityRecordRef.current) observeSecurityRecord(expected);
+      updateUnlocked(false);
       setPinModalMode(null);
-      return { ok: true };
-    },
-    [getDb, postSecurityChanged, resetThrottleState, updateUnlocked, verifyCurrentPin]
-  );
-
-  const verifyCurrentMaster = useCallback(
-    async (
-      masterPassword: string,
-      allowMissingRecord: boolean
-    ): Promise<
-      | { ok: true; record: SecurityRecord | null; hasThrottle: boolean }
-      | { ok: false; error: string }
-    > => {
-      if (masterCooldownUntil > Date.now()) {
-        const remainingSec = Math.ceil((masterCooldownUntil - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
-        };
-      }
-      try {
-        const db = await getDb();
-        const [latestRecord, latestThrottle] = await Promise.all([
-          loadSecurityRecord(db),
-          loadSecurityThrottle(db),
-        ]);
-        if (latestRecord?.updatedAt !== securityRecordRef.current?.updatedAt) {
-          securityRecordRef.current = latestRecord;
-          setSecurityRecord(latestRecord);
-        }
-        applyThrottleState(latestThrottle);
-        if (!latestRecord) {
-          return allowMissingRecord
-            ? { ok: true, record: null, hasThrottle: false }
-            : { ok: false, error: 'PIN lock is not set up.' };
-        }
-        if (latestThrottle.masterCooldownUntil > Date.now()) {
-          const remainingSec = Math.ceil((latestThrottle.masterCooldownUntil - Date.now()) / 1000);
-          return {
-            ok: false,
-            error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
-          };
-        }
-        if (!masterPassword) {
-          return { ok: false, error: 'Please enter your Master Password.' };
-        }
-        const matched = await verifySecret(masterPassword, latestRecord.masterPasswordHash);
-        if (!matched) {
-          const updatedThrottle = await recordFailedAttemptAtomic(db, 'master');
-          applyThrottleState(updatedThrottle);
-          postSecurityChanged();
-          if (updatedThrottle.failedMasterAttempts >= 5) {
-            return {
-              ok: false,
-              error: 'Too many wrong attempts. Please wait 30 seconds and try again.',
-            };
-          }
-          return { ok: false, error: 'Incorrect Master Password. Please try again.' };
-        }
-        const hasThrottle =
-          latestThrottle.failedPinAttempts > 0 ||
-          latestThrottle.pinCooldownUntil > 0 ||
-          latestThrottle.failedMasterAttempts > 0 ||
-          latestThrottle.masterCooldownUntil > 0;
-        return { ok: true, record: latestRecord, hasThrottle };
-      } catch {
-        return { ok: false, error: 'Could not verify credentials. Please try again.' };
-      }
-    },
-    [applyThrottleState, getDb, masterCooldownUntil, postSecurityChanged]
-  );
-
-  const verifyMasterAndProceed = useCallback(
-    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!masterPassword && masterCooldownUntil <= Date.now()) {
-        return { ok: false, error: 'Please enter your Master Password.' };
-      }
-      const auth = await verifyCurrentMaster(masterPassword, false);
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
-      }
-      if (auth.hasThrottle) {
-        try {
-          const db = await getDb();
-          await clearSecurityThrottle(db, 'all');
-          postSecurityChanged();
-        } catch {
-          // Best-effort throttle clear after verified recovery
-        }
-      }
-      resetThrottleState();
-      backgroundedAtRef.current =
-        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-      updateUnlocked(true);
-      setPinModalMode('reset-pin');
-      return { ok: true };
-    },
-    [
-      getDb,
-      masterCooldownUntil,
-      postSecurityChanged,
-      resetThrottleState,
-      updateUnlocked,
-      verifyCurrentMaster,
-    ]
-  );
+      return false;
+    }
+    await rejectStaleCredentials();
+    return false;
+  }, [observeSecurityRecord, postSecurityChanged, rejectStaleCredentials, updateUnlocked]);
 
   const setupPin = useCallback(
     async (
       pin: string,
       masterPassword: string
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const generation = sessionGeneration.current;
       const pinCheck = validatePin(pin);
       if (!pinCheck.valid) {
         return { ok: false, error: pinCheck.error };
@@ -1171,13 +1127,16 @@ export function AppProvider({
         ]);
         const record: SecurityRecord = {
           key: 'lock',
+          revision: createId('lock'),
           pinHash,
           masterPasswordHash,
           updatedAt: new Date().toISOString(),
         };
         const db = await getDb();
+        if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
         const created = await createSecurityRecordIfAbsent(db, record);
         if (!created.created) {
+          if (generation !== sessionGeneration.current) return rejectStaleCredentials();
           securityRecordRef.current = created.existing;
           setSecurityRecord(created.existing);
           updateUnlocked(false);
@@ -1189,6 +1148,7 @@ export function AppProvider({
             error: 'PIN lock is already enabled. Please unlock with your existing PIN.',
           };
         }
+        if (!await confirmLockWrite(db, record, generation)) return STALE_CREDENTIALS;
         securityRecordRef.current = record;
         setSecurityRecord(record);
         backgroundedAtRef.current =
@@ -1196,116 +1156,88 @@ export function AppProvider({
         updateUnlocked(true);
         resetThrottleState();
         setPinModalMode(null);
-        postSecurityChanged();
         showToast('PIN lock enabled.', 'success');
         return { ok: true };
       } catch {
         return { ok: false, error: 'Could not save PIN lock settings. Please try again.' };
       }
     },
-    [applyThrottleState, getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked]
+    [applyThrottleState, confirmLockWrite, getDb, resetThrottleState, showToast, updateUnlocked, rejectStaleCredentials]
   );
 
-  const resetPinAfterMaster = useCallback(
-    async (newPin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const pinCheck = validatePin(newPin);
-      if (!pinCheck.valid) {
-        return { ok: false, error: pinCheck.error };
-      }
-      try {
-        const db = await getDb();
-        const latestRecord = await loadSecurityRecord(db);
-        if (!latestRecord) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          return { ok: false, error: 'PIN lock is not set up.' };
-        }
-        const pinHash = await hashSecret(newPin);
-        const updated: SecurityRecord = {
-          ...latestRecord,
-          pinHash,
-          updatedAt: new Date().toISOString(),
-        };
-        await saveSecurityRecord(db, updated);
-        securityRecordRef.current = updated;
-        setSecurityRecord(updated);
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        resetThrottleState();
-        setPinModalMode(null);
-        postSecurityChanged();
-        showToast('PIN updated and app unlocked.', 'success');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Could not update PIN. Please try again.' };
-      }
-    },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked]
-  );
+  const saveNewPin = useCallback(async (
+    record: SecurityRecord,
+    generation: number,
+    newPin: string,
+    message: string
+  ) => {
+    const check = validatePin(newPin);
+    if (!check.valid) return { ok: false, error: check.error } as const;
+    try {
+      const db = await getDb();
+      const pinHash = await hashSecret(newPin);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      const updated = {
+        ...record,
+        pinHash,
+        updatedAt: new Date().toISOString(),
+        revision: createId('lock'),
+      };
+      await saveSecurityRecord(db, updated, lockRevision(record));
+      if (!await confirmLockWrite(db, updated, generation)) return STALE_CREDENTIALS;
+      securityRecordRef.current = updated;
+      setSecurityRecord(updated);
+      backgroundedAtRef.current =
+        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+      updateUnlocked(true);
+      resetThrottleState();
+      setPinModalMode(null);
+      showToast(message, 'success');
+      return { ok: true } as const;
+    } catch (error) {
+      if (error instanceof StaleDataError) return rejectStaleCredentials();
+      return { ok: false, error: 'Could not update PIN. Please try again.' } as const;
+    }
+  }, [confirmLockWrite, getDb, rejectStaleCredentials, resetThrottleState, showToast, updateUnlocked]);
 
-  const changePin = useCallback(
-    async (
-      currentPin: string,
-      newPin: string
-    ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(currentPin, 'Current PIN is incorrect.');
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
-      }
-      const newCheck = validatePin(newPin);
-      if (!newCheck.valid) {
-        return { ok: false, error: newCheck.error };
-      }
-      try {
-        const pinHash = await hashSecret(newPin);
-        const updated: SecurityRecord = {
-          ...auth.record,
-          pinHash,
-          updatedAt: new Date().toISOString(),
-        };
-        const db = await getDb();
-        await saveSecurityRecord(db, updated);
-        securityRecordRef.current = updated;
-        setSecurityRecord(updated);
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        resetThrottleState();
-        setPinModalMode(null);
-        postSecurityChanged();
-        showToast('PIN changed.', 'success');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Could not update PIN. Please try again.' };
-      }
-    },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked, verifyCurrentPin]
-  );
+  const resetPinAfterMaster = useCallback(async (newPin: string) => {
+    const record = recoveryGrant.current;
+    if (!record) return STALE_CREDENTIALS;
+    return saveNewPin(record, sessionGeneration.current, newPin, 'PIN updated and app unlocked.');
+  }, [saveNewPin]);
+
+  const changePin = useCallback(async (currentPin: string, newPin: string) => {
+    const auth = await verifyCredentials('pin', currentPin, 'Current PIN is incorrect.', 'write');
+    if (!auth.ok) return auth;
+    if (!auth.record) return STALE_CREDENTIALS;
+    return saveNewPin(auth.record, auth.generation, newPin, 'PIN changed.');
+  }, [saveNewPin, verifyCredentials]);
 
   const disablePin = useCallback(
     async (currentPin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(currentPin, 'Current PIN is incorrect.');
+      const auth = await verifyCredentials('pin', currentPin, 'Current PIN is incorrect.', 'write');
       if (!auth.ok) {
         return { ok: false, error: auth.error };
       }
       try {
         const db = await getDb();
-        await deleteSecurityRecord(db);
+        if (!auth.record || auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+        await deleteSecurityRecord(db, lockRevision(auth.record));
+        if (!await confirmLockWrite(db, null, auth.generation)) return STALE_CREDENTIALS;
         securityRecordRef.current = null;
         setSecurityRecord(null);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
         resetThrottleState();
         setPinModalMode(null);
-        postSecurityChanged();
         showToast('PIN lock turned off.', 'success');
         return { ok: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof StaleDataError) return rejectStaleCredentials();
         return { ok: false, error: 'Could not turn off PIN lock. Please try again.' };
       }
     },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked, verifyCurrentPin]
+    [confirmLockWrite, getDb, resetThrottleState, showToast, updateUnlocked, verifyCredentials, rejectStaleCredentials]
   );
 
   const addAccount = useCallback(
@@ -1540,6 +1472,7 @@ export function AppProvider({
         async () => {
           const db = await getDb();
           const restored = await restoreBackupAtomic(db, payload, dataEpoch);
+          dataRefreshVersion.current += 1;
           pendingUndoEpochRef.current += 1;
           setLastDeletion(null);
           dataEpochRef.current = restored.dataEpoch;
@@ -1569,13 +1502,15 @@ export function AppProvider({
 
   const clearAllData = useCallback(
     async (masterPassword: string = ''): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentMaster(masterPassword, true);
+      const auth = await verifyCredentials('master', masterPassword, 'Incorrect Master Password. Please try again.', 'clear');
       if (!auth.ok) {
         return { ok: false, error: auth.error };
       }
       try {
         const db = await getDb();
-        const reset = await clearAllDataAtomic(db, dataEpoch);
+        if (auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+        const reset = await clearAllDataAtomic(db, dataEpoch, lockRevision(auth.record));
+        dataRefreshVersion.current += 1;
         pendingUndoEpochRef.current += 1;
         setLastDeletion(null);
         securityRecordRef.current = null;
@@ -1604,7 +1539,8 @@ export function AppProvider({
         postDataChanged();
         showToast('All app data cleared. Starting fresh.', 'success');
         return { ok: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof StaleDataError) return rejectStaleCredentials();
         return { ok: false, error: 'Could not clear app data. Please try again.' };
       }
     },
@@ -1615,7 +1551,8 @@ export function AppProvider({
       resetThrottleState,
       showToast,
       updateUnlocked,
-      verifyCurrentMaster,
+      verifyCredentials,
+      rejectStaleCredentials,
     ]
   );
 
