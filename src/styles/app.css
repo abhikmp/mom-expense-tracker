@@ -406,6 +406,10 @@ button { touch-action: manipulation; }
    FORMS, SEGMENTED TOGGLES, CHIPS & MANAGE
    ========================================================================== */
 .form-stack { display: flex; flex-direction: column; gap: 16px; }
+.fd-funding .field-label { margin-bottom: 0; min-width: 0; }
+.fd-funding .text-input, .fd-funding .select-input { margin-top: 8px; }
+.fd-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.fd-check input { width: 20px; height: 20px; flex-shrink: 0; }
 .field-label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--color-label); }
 .field-hint { margin: 6px 0 0; font-size: 13px; color: var(--color-muted-foreground); line-height: 1.4; }
 .field-error { margin: 6px 0 0; font-size: 14px; font-weight: 600; color: var(--color-destructive-ink); }

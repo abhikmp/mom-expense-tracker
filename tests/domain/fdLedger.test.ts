@@ -94,6 +94,18 @@ const monthly = { ...fd, fd: sixPayments.terms };
 const monthlyBase = { ...base, accounts: [savings, monthly] };
 const existing = { deposit: sixPayments, existingFd: true };
 
+it('only allows replacing an unavailable payout destination with an active one or the FD', () => {
+  const replacement = { ...existing, replacementRecipientId: null };
+  expect(() => fund(monthlyBase, replacement, today)).toThrow('Only an unavailable interest destination');
+  const deleted = { ...monthlyBase, accounts: [{ ...savings, deleted: true }, monthly] };
+  expect(() => fund(deleted, { ...replacement, replacementRecipientId: savings.id }, today))
+    .toThrow('An active Savings account is required');
+  const funded = fund(deleted, replacement, today);
+  expect(funded.accounts[1].fd?.recipientId).toBeNull();
+  expect(funded.deposits[0].terms.recipientId).toBeNull();
+  expect(monthly.fd.recipientId).toBe(savings.id);
+});
+
 function savingsDelta(state: FdState) {
   return computeAccountBalancePaise(savings, state.transactions) - savings.startingBalancePaise;
 }

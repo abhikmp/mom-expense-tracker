@@ -173,7 +173,7 @@ const STORAGE_OPEN_ERROR =
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function createId(prefix: string): string {
+export function createId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
@@ -737,10 +737,11 @@ export function AppProvider({
       const next = await applyFdAtomic(db, command, getTodayLocalISO(), dataEpoch, revision,
         securityRecordRef.current?.updatedAt ?? null);
       applyDataRefresh(next);
+      if (command.type === 'fund') showToast('Fixed deposit saved.');
       try {
         broadcastChannelRef.current?.postMessage({ type: 'fd-changed' });
       } catch { /* Channel closed during teardown. */ }
-    }), [applyDataRefresh, checkIsLocked, dataEpoch, getDb, loading, runWithErrorToast]);
+    }), [applyDataRefresh, checkIsLocked, dataEpoch, getDb, loading, runWithErrorToast, showToast]);
 
   const toggleTheme = useCallback(async () => {
     themeToggledDuringInitRef.current = true;

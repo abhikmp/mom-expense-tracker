@@ -9,6 +9,7 @@ export interface Funding {
   deposit: FdDeposit;
   newAccount?: BankAccount;
   sourceId?: string;
+  replacementRecipientId?: string | null;
   existingFd?: boolean;
   includedInterest?: boolean;
   retainedPaise?: number;
@@ -35,7 +36,7 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     throw new Error('Expected a new outstanding deposit');
   }
 
-  const accounts = newAccount ? [...state.accounts, newAccount] : state.accounts;
+  let accounts = newAccount ? [...state.accounts, newAccount] : state.accounts;
   const fd = newAccount ?? accounts.find(account => account.id === accountId);
   if (!fd?.fd || fd.id !== accountId || fd.archived || fd.deleted) {
     throw new Error('An active FD scheme is required');
@@ -49,7 +50,17 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     }
   }
 
-  const deposit = { ...input.deposit, terms: { ...fd.fd } };
+  let terms = fd.fd;
+  if (input.replacementRecipientId !== undefined) {
+    const previous = accounts.find(account => account.id === terms.recipientId);
+    if (newAccount || !previous || previous.fd || (!previous.archived && !previous.deleted)) {
+      throw new Error('Only an unavailable interest destination can be replaced');
+    }
+    // Existing deposits keep their own terms and payment history.
+    terms = { ...terms, recipientId: input.replacementRecipientId };
+    accounts = accounts.map(account => account.id === accountId ? { ...account, fd: terms } : account);
+  }
+  const deposit = { ...input.deposit, terms: { ...terms } };
   schedule(deposit);
   if (deposit.terms.recipientId !== null) activeSavings(accounts, deposit.terms.recipientId);
   if (!Number.isSafeInteger(retainedPaise) || retainedPaise < 0 || (retainedPaise && !existingFd)) {
