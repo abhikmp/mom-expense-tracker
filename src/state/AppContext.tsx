@@ -103,6 +103,7 @@ export interface AppContextValue extends FdState {
   storageError: string | null;
   backupDismissed: boolean;
   hasPin: boolean;
+  securityUnresolved: boolean;
   isUnlocked: boolean;
   isLocked: boolean;
   dataEpoch: string;
@@ -250,7 +251,8 @@ export function AppProvider({
   const [dataEpoch, setDataEpoch] = useState<string>('initial');
 
   const hasPin = securityRecord !== null;
-  const isLocked = hasPin && !isUnlocked;
+  const [securityUnresolved, setSecurityUnresolved] = useState(false);
+  const isLocked = securityUnresolved || (hasPin && !isUnlocked);
 
   const dbRef = useRef<IDBPDatabase<MomExpenseDbSchema> | null>(null);
   const dbReadyRef = useRef<Promise<IDBPDatabase<MomExpenseDbSchema>> | null>(null);
@@ -261,7 +263,11 @@ export function AppProvider({
   const undoInFlightRef = useRef(false);
   const securityRecordRef = useRef<SecurityRecord | null>(null);
   const isUnlockedRef = useRef(false);
+  const securityUnresolvedRef = useRef(false);
   const sessionGeneration = useRef(0);
+  const syncSequence = useRef(0);
+  const lastSuccessfulSync = useRef(0);
+  const pendingDataRefresh = useRef(false);
   const dataRefreshVersion = useRef(0);
   const recoveryGrant = useRef<SecurityRecord | null>(null);
   const pendingUndoEpochRef = useRef(0);
@@ -279,6 +285,15 @@ export function AppProvider({
     }
   }, []);
 
+  const blockUntilRefresh = useCallback(() => {
+    securityUnresolvedRef.current = true;
+    setSecurityUnresolved(true);
+    updateUnlocked(false);
+    setPinModalMode(null);
+    setLastDeletion(null);
+    setStorageError(STORAGE_REFRESH_ERROR);
+  }, [updateUnlocked]);
+
   const applyThrottleState = useCallback((throttle: SecurityThrottleRecord) => {
     setFailedPinAttempts(throttle.failedPinAttempts);
     setPinCooldownUntil(throttle.pinCooldownUntil);
@@ -294,7 +309,7 @@ export function AppProvider({
   }, []);
 
   const checkIsLocked = useCallback(
-    () => securityRecordRef.current !== null && !isUnlockedRef.current,
+    () => securityUnresolvedRef.current || (securityRecordRef.current !== null && !isUnlockedRef.current),
     []
   );
 
@@ -355,6 +370,7 @@ export function AppProvider({
         dbReadyRef.current = null;
       }
       if (!cancelled) {
+        blockUntilRefresh();
         setStorageError(STORAGE_OPEN_ERROR);
         setStatusToastTone('error');
         setStatusToastDurationMs(null);
@@ -371,7 +387,7 @@ export function AppProvider({
         dbRef.current = null;
       }
     };
-  }, [dbName]);
+  }, [dbName, blockUntilRefresh]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
@@ -610,14 +626,23 @@ export function AppProvider({
 
   const syncSecurityFromDb = useCallback(
     async (forceDataReload: boolean = false, resume = false): Promise<SecurityRecord | null> => {
+      const sequence = ++syncSequence.current;
+      // A security-only notification can supersede a pending focus or data refresh.
+      if (forceDataReload || resume) pendingDataRefresh.current = true;
       const db = await getDb();
-      while (true) {
+      while (sequence > lastSuccessfulSync.current) {
         const generation = sessionGeneration.current;
-        const [latest, latestThrottle, latestEpoch] = await Promise.all([
+        const snapshot = await Promise.all([
           loadSecurityRecord(db),
           loadSecurityThrottle(db),
           loadDataEpoch(db),
-        ]);
+        ]).catch(() => null);
+        if (sequence < lastSuccessfulSync.current) return null;
+        if (!snapshot) {
+          if (generation === sessionGeneration.current) blockUntilRefresh();
+          return null;
+        }
+        const [latest, latestThrottle, latestEpoch] = snapshot;
         // A delayed response may predate a local credential change or a newer tab sync.
         if (generation !== sessionGeneration.current) continue;
         const current = securityRecordRef.current;
@@ -626,10 +651,17 @@ export function AppProvider({
         // Enforce a new lock before catch-up can fail. Keep an old lock until reset data loads.
         if (latest) observeSecurityRecord(latest);
         applyThrottleState(latestThrottle);
-        if (epochChanged || forceDataReload || resume) {
+        if (epochChanged || pendingDataRefresh.current || securityUnresolvedRef.current) {
           const refreshVersion = dataRefreshVersion.current;
           const refreshGeneration = sessionGeneration.current;
-          const loaded = await loadAppState(db, getTodayLocalISO());
+          const loaded = await loadAppState(db, getTodayLocalISO()).catch(() => null);
+          if (sequence < lastSuccessfulSync.current) return null;
+          if (!loaded) {
+            if (refreshGeneration === sessionGeneration.current && refreshVersion === dataRefreshVersion.current) {
+              blockUntilRefresh();
+            }
+            return null;
+          }
           if (refreshVersion !== dataRefreshVersion.current ||
               refreshGeneration !== sessionGeneration.current || loaded.dataEpoch !== latestEpoch) {
             continue;
@@ -639,22 +671,24 @@ export function AppProvider({
           } else {
             applyDataRefresh(loaded, forceDataReload || lockRevision(current) !== lockRevision(latest));
           }
+          pendingDataRefresh.current = false;
+          securityUnresolvedRef.current = false;
+          setSecurityUnresolved(false);
           setStorageError(null);
           if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
         }
         if (!latest) observeSecurityRecord(null);
+        lastSuccessfulSync.current = sequence;
         return latest;
       }
+      return null;
     },
-    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, observeSecurityRecord]
+    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, observeSecurityRecord, blockUntilRefresh]
   );
 
   useEffect(() => {
     const sync = (reload: boolean) => {
-      void syncSecurityFromDb(false, reload).catch(() => {
-        updateUnlocked(false);
-        setStorageError(STORAGE_REFRESH_ERROR);
-      });
+      void syncSecurityFromDb(false, reload).catch(blockUntilRefresh);
     };
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
     let channel: BroadcastChannel | null = null;
@@ -696,7 +730,7 @@ export function AppProvider({
         }
       }
     };
-  }, [dbName, syncSecurityFromDb, updateUnlocked]);
+  }, [dbName, syncSecurityFromDb, blockUntilRefresh]);
 
   useEffect(() => {
     const trackHidden = () => {
@@ -764,6 +798,7 @@ export function AppProvider({
       onError?: () => void
     ): Promise<T> => {
       try {
+        if (securityUnresolvedRef.current) throw new Error('Unlock after refreshing app data.');
         return await action();
       } catch (error) {
         onError?.();
@@ -987,9 +1022,9 @@ export function AppProvider({
   const rejectStaleCredentials = useCallback(async () => {
     updateUnlocked(false);
     setPinModalMode(null);
-    await syncSecurityFromDb().catch(() => setStorageError(STORAGE_REFRESH_ERROR));
+    await syncSecurityFromDb().catch(blockUntilRefresh);
     return STALE_CREDENTIALS;
-  }, [syncSecurityFromDb, updateUnlocked]);
+  }, [syncSecurityFromDb, updateUnlocked, blockUntilRefresh]);
 
   const verifyCredentials = useCallback(async (
     target: 'pin' | 'master',
@@ -998,6 +1033,7 @@ export function AppProvider({
     purpose: 'unlock' | 'write' | 'clear'
   ): Promise<AuthResult> => {
     const generation = sessionGeneration.current;
+    if (securityUnresolvedRef.current) return rejectStaleCredentials();
     const cooldown = target === 'pin' ? pinCooldownUntil : masterCooldownUntil;
     const cooldownError = (until: number) => {
       const seconds = Math.ceil((until - Date.now()) / 1000);
@@ -1011,7 +1047,12 @@ export function AppProvider({
     }
     try {
       const db = await getDb();
-      const [record, throttle] = await Promise.all([loadSecurityRecord(db), loadSecurityThrottle(db)]);
+      const snapshot = await Promise.all([loadSecurityRecord(db), loadSecurityThrottle(db)]).catch(() => null);
+      if (!snapshot) {
+        if (generation === sessionGeneration.current) blockUntilRefresh();
+        return STALE_CREDENTIALS;
+      }
+      const [record, throttle] = snapshot;
       if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
       if (!record && securityRecordRef.current) return rejectStaleCredentials();
       observeSecurityRecord(record);
@@ -1049,8 +1090,12 @@ export function AppProvider({
           if (error instanceof StaleDataError) return rejectStaleCredentials();
         }
       }
-      const latest = await loadSecurityRecord(db);
+      const latest = await loadSecurityRecord(db).catch(() => undefined);
       if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (latest === undefined) {
+        blockUntilRefresh();
+        return STALE_CREDENTIALS;
+      }
       if (lockRevision(latest) !== lockRevision(record)) return rejectStaleCredentials();
       return { ok: true, record, generation };
     } catch (error) {
@@ -1058,7 +1103,7 @@ export function AppProvider({
       return { ok: false, error: 'Could not verify credentials. Please try again.' };
     }
   }, [applyThrottleState, getDb, masterCooldownUntil, observeSecurityRecord, pinCooldownUntil,
-      postSecurityChanged, rejectStaleCredentials]);
+      postSecurityChanged, rejectStaleCredentials, blockUntilRefresh]);
 
   const unlockAfterVerification = useCallback((auth: AuthResult, recovery: boolean) => {
     if (!auth.ok) return auth;
@@ -1112,6 +1157,7 @@ export function AppProvider({
       masterPassword: string
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
       const generation = sessionGeneration.current;
+      if (securityUnresolvedRef.current) return rejectStaleCredentials();
       const pinCheck = validatePin(pin);
       if (!pinCheck.valid) {
         return { ok: false, error: pinCheck.error };
@@ -1509,34 +1555,23 @@ export function AppProvider({
       try {
         const db = await getDb();
         if (auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+        const refreshVersion = dataRefreshVersion.current;
         const reset = await clearAllDataAtomic(db, dataEpoch, lockRevision(auth.record));
-        dataRefreshVersion.current += 1;
-        pendingUndoEpochRef.current += 1;
-        setLastDeletion(null);
+        postDataChanged();
+        const latest = await Promise.all([loadSecurityRecord(db), loadDataEpoch(db)]).catch(() => null);
+        if (!latest || auth.generation !== sessionGeneration.current ||
+            refreshVersion !== dataRefreshVersion.current || latest[0] || latest[1] !== reset.dataEpoch) {
+          // A superseding session may already have unlocked the replacement PIN.
+          await syncSecurityFromDb(true).catch(blockUntilRefresh);
+          return STALE_CREDENTIALS;
+        }
+        applyCrossTabDataSync(reset);
         securityRecordRef.current = null;
         setSecurityRecord(null);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
         resetThrottleState();
         setPinModalMode(null);
-        themeToggledDuringInitRef.current = false;
-        dataEpochRef.current = reset.dataEpoch;
-        setDataEpoch(reset.dataEpoch);
-        setAccounts(reset.accounts);
-        setCategories(reset.categories);
-        setTransactions(reset.transactions);
-        setDeposits(reset.deposits);
-        setPayments(reset.payments);
-        setSettings(reset.settings);
-        setBackupDismissed(false);
-        setSelectedBankId(null);
-        setPreselectedAccountId(null);
-        setSaveBanner(null);
-        setFiltersState(INITIAL_FILTERS);
-        setSelectedMonthState(getCurrentMonthYM());
-        setManageJumpTarget(null);
-        setView('home');
-        postDataChanged();
         showToast('All app data cleared. Starting fresh.', 'success');
         return { ok: true };
       } catch (error) {
@@ -1547,6 +1582,9 @@ export function AppProvider({
     [
       dataEpoch,
       getDb,
+      applyCrossTabDataSync,
+      blockUntilRefresh,
+      syncSecurityFromDb,
       postDataChanged,
       resetThrottleState,
       showToast,
@@ -1581,6 +1619,7 @@ export function AppProvider({
       storageError,
       backupDismissed,
       hasPin,
+      securityUnresolved,
       isUnlocked,
       isLocked,
       dataEpoch,
@@ -1655,6 +1694,7 @@ export function AppProvider({
       storageError,
       backupDismissed,
       hasPin,
+      securityUnresolved,
       isUnlocked,
       isLocked,
       dataEpoch,

@@ -15,7 +15,9 @@ import { RecordView } from './views/RecordView';
  * Main mobile phone-frame shell coordinating active view rendering, bottom navigation, and edit dialog.
  */
 export function AppShell() {
-  const { loading, view, isLocked, dataEpoch, transactions, navigate, fdReview, setFdReview } = useApp();
+  const {
+    loading, securityUnresolved, storageError, view, isLocked, dataEpoch, transactions, navigate, fdReview, setFdReview,
+  } = useApp();
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -36,7 +38,7 @@ export function AppShell() {
     }
   }, [isLocked, setFdReview]);
 
-  if (loading) {
+  if (loading || securityUnresolved) {
     return (
       <div className="phone-frame">
         <header className="android-topbar">
@@ -45,9 +47,9 @@ export function AppShell() {
           </div>
         </header>
         <div className="phone-scroll">
-          <section className="card" aria-label="Loading">
+          <section className="card" aria-label={securityUnresolved ? 'Storage error' : 'Loading'}>
             <p className="sub-caption" style={{ margin: 0 }}>
-              Loading your accounts…
+              {securityUnresolved ? storageError : 'Loading your accounts…'}
             </p>
           </section>
         </div>

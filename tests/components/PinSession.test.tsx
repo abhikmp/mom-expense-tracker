@@ -311,3 +311,165 @@ it('distinguishes a recreated lock from an older lock with the same timestamp', 
     vi.useRealTimers();
   }
 });
+async function openPinFreeTab() {
+  const result = await openTabWithBalance();
+  const record = await loadSecurityRecord(db);
+  await act(async () => { await result.current.disablePin('1234'); });
+  expect(result.current.isLocked).toBe(false);
+  return { result, record: record! };
+}
+
+it.each(['notification', 'stale write', 'PIN', 'master'])(
+  'hides PIN-free data when a %s cannot read a newly installed lock',
+  async trigger => {
+    const { result, record } = await openPinFreeTab();
+    const command = { type: 'catchUp' } as const;
+    const { revision } = result.current.previewFd(command);
+    if (trigger === 'stale write') await clearAllDataAtomic(db);
+    await saveSecurityRecord(db, record);
+    vi.spyOn(storage, 'loadSecurityRecord').mockRejectedValueOnce(new Error('Read failed'));
+    if (trigger === 'notification') {
+      const channel = new BroadcastChannel('mom-expense-security-' + db.name);
+      channel.postMessage({ type: 'security-changed' });
+      channel.close();
+      await waitFor(() => expect(result.current.storageError).toBeTruthy());
+    } else {
+      await act(async () => {
+        if (trigger === 'stale write') {
+          await expect(result.current.commitFd(command, revision)).rejects.toBeInstanceOf(StaleDataError);
+        } else {
+          expect((await (trigger === 'PIN' ? unlock : recover)(result.current)).ok).toBe(false);
+        }
+      });
+    }
+    expect(result.current.hasPin).toBe(false);
+    expect(result.current.isLocked).toBe(true);
+    expect(() => result.current.previewFd(command)).toThrow('Unlock');
+    await expect(result.current.commitFd(command, revision)).rejects.toThrow('Unlock');
+    await act(async () => { expect((await recover(result.current)).ok).toBe(false); });
+    expect(result.current.isUnlocked).toBe(false);
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(result.current.hasPin).toBe(true));
+    expect(result.current.isLocked).toBe(true);
+    await act(async () => { expect((await unlock(result.current)).ok).toBe(true); });
+    expect(result.current.isLocked).toBe(false);
+  }
+);
+
+it.each(['older', 'newer', 'older data'])('respects the latest security refresh when the %s read fails', async failed => {
+  const { result } = await openPinFreeTab();
+  const read = storage.loadSecurityRecord;
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let started = false;
+  if (failed === 'older data') {
+    vi.spyOn(storage, 'loadAppState').mockImplementationOnce(async () => {
+      started = true;
+      await pause;
+      throw new Error('Read failed');
+    });
+  }
+  const reads = vi.spyOn(storage, 'loadSecurityRecord');
+  if (failed !== 'older data') reads.mockImplementationOnce(async db => {
+    const old = await read(db);
+    started = true;
+    await pause;
+    if (failed === 'older') throw new Error('Read failed');
+    return old;
+  });
+  if (failed === 'newer') reads.mockRejectedValueOnce(new Error('Read failed'));
+  window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(started).toBe(true));
+  await storage.saveAccount(db, {
+    id: 'new', name: 'New account', startingBalancePaise: 500, archived: false,
+    createdAt: '2026-12-01T12:00:00.000Z',
+  });
+  window.dispatchEvent(new Event('focus'));
+  if (failed === 'newer') {
+    await waitFor(() => expect(result.current.storageError).toBeTruthy());
+  } else {
+    await waitFor(() => expect(result.current.accounts).toHaveLength(2));
+  }
+  await act(async () => { release(); });
+  expect(result.current.isLocked).toBe(failed === 'newer');
+  expect(result.current.hasPin).toBe(false);
+  window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(result.current.isLocked).toBe(false));
+  expect(result.current.storageError).toBeNull();
+});
+
+it.each(['observed', 'missed', 'data only', 'unlocked'])('preserves newer state after a delayed reset commits (%s)', async notification => {
+  const { result } = await openPinFreeTab();
+  if (notification !== 'data only') {
+    await act(async () => { await result.current.setupPin('1234', 'master-password'); });
+  }
+  const record = await loadSecurityRecord(db);
+  const clear = storage.clearAllDataAtomic;
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let committed = false;
+  vi.spyOn(storage, 'clearAllDataAtomic').mockImplementationOnce(async (...args) => {
+    const reset = await clear(...args);
+    if (record) await saveSecurityRecord(db, { ...record, revision: crypto.randomUUID() });
+    await storage.saveAccount(db, {
+      id: 'new', name: 'New account', startingBalancePaise: 500, archived: false,
+      createdAt: '2026-12-01T12:00:00.000Z',
+    });
+    committed = true;
+    await pause;
+    return reset;
+  });
+  const pending = result.current.clearAllData('master-password');
+  await waitFor(() => expect(committed).toBe(true));
+  if (notification !== 'missed') {
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => expect(result.current.accounts[0]?.id).toBe('new'));
+  }
+  if (notification === 'unlocked') {
+    await act(async () => { expect((await unlock(result.current)).ok).toBe(true); });
+  }
+  await act(async () => {
+    release();
+    expect((await pending).ok).toBe(false);
+  });
+  expect(result.current.hasPin).toBe(Boolean(record));
+  expect(result.current.isLocked).toBe(Boolean(record) && notification !== 'unlocked');
+  expect(result.current.accounts[0]?.id).toBe('new');
+});
+it.each([unlock, recover])('closes an unlocked session when final verification fails for %s', async authenticate => {
+  const { result } = await openLockedTab();
+  await act(async () => { await unlock(result.current); });
+  expect(result.current.isUnlocked).toBe(true);
+  const read = storage.loadSecurityRecord;
+  vi.spyOn(storage, 'loadSecurityRecord').mockImplementationOnce(read).mockRejectedValueOnce(new Error('Read failed'));
+  await act(async () => { expect((await authenticate(result.current)).ok).toBe(false); });
+  expect(result.current.isLocked).toBe(true);
+  expect(result.current.isUnlocked).toBe(false);
+  expect(result.current.pinModalMode).toBeNull();
+});
+
+it('keeps a pending data refresh when a newer security-only sync completes', async () => {
+  const { result } = await openPinFreeTab();
+  const read = storage.loadSecurityRecord;
+  let release!: () => void;
+  const pause = new Promise<void>(resolve => { release = resolve; });
+  let started = false;
+  vi.spyOn(storage, 'loadSecurityRecord').mockImplementationOnce(async db => {
+    const old = await read(db);
+    started = true;
+    await pause;
+    return old;
+  });
+  window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(started).toBe(true));
+  await storage.saveAccount(db, {
+    id: 'new', name: 'New account', startingBalancePaise: 500, archived: false,
+    createdAt: '2026-12-01T12:00:00.000Z',
+  });
+  const channel = new BroadcastChannel('mom-expense-security-' + db.name);
+  channel.postMessage({ type: 'security-changed' });
+  channel.close();
+  await waitFor(() => expect(storage.loadSecurityRecord).toHaveBeenCalledTimes(2));
+  await act(async () => { release(); });
+  await waitFor(() => expect(result.current.accounts).toHaveLength(2));
+});
