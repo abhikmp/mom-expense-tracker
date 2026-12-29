@@ -8,6 +8,7 @@ import { getCurrentMonthYM } from '../../src/domain/dates';
 import type { Transaction } from '../../src/domain/types';
 import { hashSecret } from '../../src/security/crypto';
 import { AppProvider, useApp } from '../../src/state/AppContext';
+import * as storage from '../../src/storage/db';
 import {
   createTransactionAtomic,
   loadAppState,
@@ -183,6 +184,59 @@ describe('PIN Lock view gating', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Record Entry' })).toBeInTheDocument();
   });
 
+  it.each(['manual lock', 'PIN change', 'lock during save'])(
+    'hides the save confirmation after %s',
+    async (scenario) => {
+      const user = userEvent.setup();
+      const dbName = nextDbName();
+      await seedAppData(dbName);
+      render(<AppProvider dbName={dbName}><AppShell /></AppProvider>);
+      const click = (name: string) => user.click(screen.getByRole('button', { name }));
+      await user.click(await screen.findByRole('button', { name: 'Unlock with PIN' }));
+      await user.type(screen.getByLabelText('PIN'), '1234');
+      await click('Unlock');
+      await screen.findByText('Total Balance');
+      await click('Record');
+      await user.type(screen.getByLabelText('Amount (Rupees)'), '250');
+
+      const save = storage.createTransactionAtomic;
+      let release!: () => void;
+      const delayed = new Promise<void>(resolve => { release = resolve; });
+      const saving = vi.spyOn(storage, 'createTransactionAtomic').mockImplementationOnce(async (...args) => {
+        if (scenario === 'lock during save') await delayed;
+        return save(...args);
+      });
+      await click('Save Expense');
+      await waitFor(() => expect(saving).toHaveBeenCalledOnce());
+      if (scenario !== 'lock during save') await screen.findByText(/Saved Groceries/);
+      if (scenario === 'PIN change') {
+        const db = await openAppDb(dbName);
+        const previous = await loadSecurityRecord(db);
+        await saveSecurityRecord(db, { ...previous!, updatedAt: '2026-12-01T12:00:00Z' });
+        db.close();
+        fireEvent(window, new Event('focus'));
+      } else {
+        await click('Lock financial details');
+      }
+      if (scenario === 'lock during save') {
+        await act(async () => {
+          release();
+          await saving.mock.results[0].value;
+        });
+      }
+      if (scenario === 'lock during save') {
+        expect(screen.queryByText(/Saved Groceries/)).not.toBeInTheDocument();
+      } else {
+        await screen.findByRole('button', { name: 'Unlock with PIN' });
+        expect(screen.queryByText(/Saved Groceries/)).not.toBeInTheDocument();
+      }
+      await click('Home');
+      await screen.findByRole('button', { name: 'Unlock with PIN' });
+      expect(screen.queryByText(/Saved Groceries/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/₹250/)).not.toBeInTheDocument();
+    }
+  );
+
   it('keeps RecordView frictionless while locked: hides chip balances, saves to IndexedDB, and stays on RecordView', async () => {
     const user = userEvent.setup();
     const dbName = nextDbName();
@@ -215,6 +269,9 @@ describe('PIN Lock view gating', () => {
 
     // Stays on RecordView while locked
     expect(screen.getByRole('heading', { level: 1, name: 'Record Entry' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Home' }));
+    expect(screen.queryByText(/Saved Groceries/)).not.toBeInTheDocument();
 
     // Verify saved to IndexedDB
     const db = await openAppDb(dbName);

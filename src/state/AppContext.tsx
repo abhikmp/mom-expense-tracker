@@ -261,6 +261,7 @@ export function AppProvider({
   const updateUnlocked = useCallback((next: boolean) => {
     isUnlockedRef.current = next;
     setIsUnlocked(next);
+    if (!next) setSaveBanner(null);
   }, []);
 
   const applyThrottleState = useCallback((throttle: SecurityThrottleRecord) => {
@@ -406,10 +407,10 @@ export function AppProvider({
     if (targetView !== 'record') {
       setPreselectedAccountId(null);
     }
-    if (targetView === 'record') {
+    if (targetView === 'record' || checkIsLocked()) {
       setSaveBanner(null);
     }
-  }, []);
+  }, [checkIsLocked]);
 
   const openFixedDeposit = useCallback((accountId: string) => {
     navigate('fd', { bankId: accountId });
@@ -835,10 +836,15 @@ export function AppProvider({
               : record.type === 'deposit'
                 ? `Deposit (${record.mode})`
                 : `Transfer (${record.mode})`;
-          setSaveBannerSeq((n) => n + 1);
-          setSaveBanner(`Saved ${label} (${formatRupees(record.amountPaise)}) to ${accName}.`);
+          const startedLocked = hasPin && !isUnlocked;
+          const locked = checkIsLocked();
+          // A save started while unlocked may finish after a manual or cross-tab lock.
+          if (!locked || (startedLocked && viewRef.current === 'record')) {
+            setSaveBannerSeq((n) => n + 1);
+            setSaveBanner(`Saved ${label} (${formatRupees(record.amountPaise)}) to ${accName}.`);
+          }
           setPreselectedAccountId(null);
-          if (!(hasPin && !isUnlocked) && !checkIsLocked()) {
+          if (!startedLocked && !locked) {
             setView('home');
             const [match] = matchingPayments({ accounts, deposits, payments, transactions }, record);
             if (match) setFdReview({ type: 'link', paymentId: match.id, transactionId: record.id });
