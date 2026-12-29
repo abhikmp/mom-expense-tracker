@@ -41,11 +41,15 @@ export function buildPassbookCsv(state: FdState, accountId: string): string {
   const header = ['Date', 'Event', 'Deposit', 'Due', 'Status', 'Estimate', 'Actual', 'Destination',
     'Balance Effect', 'Source', 'Note'];
   const rows: string[][] = [];
-  for (const p of state.payments) {
-    if (!deposits.has(p.depositId)) continue;
+  for (const payment of state.payments) {
+    const deposit = deposits.get(payment.depositId);
+    if (!deposit) continue;
+    // The reversal has its own movement. Export the receipt as it stood
+    // before reversal, including payments already covered by opening funds.
+    const p = deposit.reversedOn ? payment.history.at(-1)! : payment;
     const tx = p.transactionId ? transactions.get(p.transactionId) : undefined;
     const status = p.included && p.status === 'confirmed' ? 'Confirmed (Already included)' : paymentLabels[p.status];
-    rows.push([p.actualDate ?? tx?.date ?? p.due, 'Interest', p.depositId, p.due, status, money(p.estimatedPaise),
+    rows.push([p.actualDate ?? tx?.date ?? p.due, 'Interest', payment.depositId, p.due, status, money(p.estimatedPaise),
       p.actualPaise === undefined ? '' : money(p.actualPaise), names.get(p.recipientId ?? accountId) ?? '',
       money(tx ? effects(tx)[0]?.deltaPaise ?? 0 : 0), names.get(accountId) ?? '', p.note ?? tx?.note ?? '']);
   }
@@ -53,7 +57,7 @@ export function buildPassbookCsv(state: FdState, accountId: string): string {
   for (const tx of state.transactions) {
     const fd = tx.fd;
     if (!fd || !(deposits.has(fd.depositId) || fd.linkedDepositId && deposits.has(fd.linkedDepositId))) continue;
-    if (fd.paymentId && !fd.reversedOn) continue;
+    if (fd.paymentId) continue;
     const [first, second] = effects(tx);
     const event = fd.kind === 'interest' && !fd.paymentId ? 'Retained opening interest' : 'FD ' + fd.kind;
     const destination = second && fd.reversalOf ? first : second ?? first;

@@ -17,3 +17,17 @@ Tested 29 December 2026 on Windows with Microsoft Edge 159.0.4402.78, using disp
 | Clear all data with the master password and confirmation. | Return to first-use setup. | No accounts, deposits, payments or transactions remained in IndexedDB. |
 
 The first light-mode production run exposed a saved transfer amount and account name on Home after locking. The regression was fixed and the lock check repeated without dismissing the banner. The earlier dark-mode development run used a manual dismissal to check the remaining flow. Both final production runs used the immediate lock action. No horizontal overflow appeared on the inspected screens.
+
+## Final review follow-up
+
+Repeated the lifecycle on the rebuilt production app in both themes. Each offline run passed. Additional checks used the same disposable Edge profiles and phone widths.
+
+| Scenario | Expected | Observed |
+| --- | --- | --- |
+| Reverse an early withdrawal with the monthly FD payout account archived. | Block reversal and leave the ledger intact. | The original build offered confirmation. The corrected build required an active Savings account and kept zero payments. |
+| Reactivate the payout account and reverse on 1 December 2026. | Catch up once for November and December. | Two ₹330 credits brought the total to ₹1,60,660. Reload preserved both credits and the total. |
+| Confirm December at ₹300, reverse the deposit and export the passbook. | Preserve one receipt per due date and separate reversal movements. | The CSV showed ₹330 estimated, ₹300 confirmed and a separate −₹300 reversal. No synthetic unpaid entry appeared. |
+| Add a Savings account with the same name as the monthly FD, varying case and spaces. | Reject the duplicate. | The account count stayed at three. |
+| Import an annual ₹50,000 FD with ₹3,500 retained interest. Withdraw ₹53,500, reverse settlement and reverse funding. | Restore the backup with both reversed deposits and no duplicate interest. | The first build rejected its own backup. The corrected build restored both histories and showed ₹1,00,000 after reload. |
+| Link a ₹330 manual deposit to a payment already included in Savings. | Keep one receipt with zero effect in Savings history and CSV. | History initially showed zero entries. The corrected app showed one entry with ₹330 and a signed amount of ₹0 in the CSV. |
+| Enable PIN in a second tab while the first shows an adjustment confirmation. | Hide the amount and account name on lock. | The first tab showed the PIN prompt and cleared the balance confirmation. |

@@ -261,7 +261,10 @@ export function AppProvider({
   const updateUnlocked = useCallback((next: boolean) => {
     isUnlockedRef.current = next;
     setIsUnlocked(next);
-    if (!next) setSaveBanner(null);
+    if (!next) {
+      setSaveBanner(null);
+      setStatusToast(null);
+    }
   }, []);
 
   const applyThrottleState = useCallback((throttle: SecurityThrottleRecord) => {
@@ -465,6 +468,10 @@ export function AppProvider({
     },
     []
   );
+
+  const showAccountToast = useCallback((message: string) => {
+    if (!checkIsLocked()) showToast(message);
+  }, [checkIsLocked, showToast]);
 
   const dismissToast = useCallback(() => {
     pendingUndoEpochRef.current += 1;
@@ -1317,9 +1324,9 @@ export function AppProvider({
         await saveAccount(db, account, true, dataEpochRef.current);
         setAccounts((prev) => [...prev, account]);
         setSettings((prev) => ({ ...prev, lastUsedAccountId: account.id }));
-        showToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
+        showAccountToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
       }),
-    [getDb, runWithErrorToast, showToast]
+    [getDb, runWithErrorToast, showAccountToast]
   );
 
   const renameAccount = useCallback(
@@ -1352,9 +1359,9 @@ export function AppProvider({
         const db = await getDb();
         await saveAccount(db, updated, false, dataEpochRef.current, target, desiredBalancePaise);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
-        showToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
+        showAccountToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
       }),
-    [accounts, getDb, runWithErrorToast, showToast, transactions]
+    [accounts, getDb, runWithErrorToast, showAccountToast, transactions]
   );
 
   const setAccountArchived = useCallback(
@@ -1366,9 +1373,9 @@ export function AppProvider({
         const db = await getDb();
         await saveAccount(db, updated, false, dataEpochRef.current, target);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
-        showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
+        showAccountToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
-    [accounts, getDb, runWithErrorToast, showToast]
+    [accounts, getDb, runWithErrorToast, showAccountToast]
   );
 
   const deleteAccount = useCallback(
@@ -1389,9 +1396,9 @@ export function AppProvider({
         if (selectedBankId === id) {
           setSelectedBankId(null);
         }
-        showToast(`Deleted ${target.name}. Historical transactions remain intact.`);
+        showAccountToast(`Deleted ${target.name}. Historical transactions remain intact.`);
       }),
-    [accounts, getDb, runWithErrorToast, selectedBankId, showToast]
+    [accounts, getDb, runWithErrorToast, selectedBankId, showAccountToast]
   );
 
   const addCategory = useCallback(
@@ -1487,7 +1494,7 @@ export function AppProvider({
           );
           setSettings(nextSettings);
           setBackupDismissed(false);
-          showToast(
+          showAccountToast(
             result.method === 'share'
               ? `Shared ${result.files[0]} & ${result.files[1]}.`
               : `Exported ${result.files[0]} & ${result.files[1]}.`
@@ -1496,7 +1503,7 @@ export function AppProvider({
 
         return result;
       }),
-    [accounts, categories, getDb, runWithErrorToast, showToast, transactions]
+    [accounts, categories, getDb, runWithErrorToast, showAccountToast, transactions]
   );
 
   const downloadBackup = useCallback(
@@ -1551,13 +1558,13 @@ export function AppProvider({
           setManageJumpTarget(null);
           const visibleAccountsCount = restored.accounts.filter((a) => !a.deleted).length;
           postDataChanged();
-          showToast(
+          showAccountToast(
             `Restored ${visibleAccountsCount} accounts and ${restored.transactions.length} transactions.`
           );
           setView('home');
         }
       ),
-    [dataEpoch, getDb, postDataChanged, runWithErrorToast, showToast]
+    [dataEpoch, getDb, postDataChanged, runWithErrorToast, showAccountToast]
   );
 
   const clearAllData = useCallback(

@@ -237,6 +237,47 @@ describe('PIN Lock view gating', () => {
     }
   );
 
+  it.each(['before', 'after'])('hides balance toasts when a PIN change arrives %s the write finishes', async (timing) => {
+    const user = userEvent.setup();
+    const dbName = nextDbName();
+    await seedAppData(dbName);
+    render(<AppProvider dbName={dbName}><AppShell /></AppProvider>);
+    const click = (name: string) => user.click(screen.getByRole('button', { name }));
+    await user.click(await screen.findByRole('button', { name: 'Unlock with PIN' }));
+    await user.type(screen.getByLabelText('PIN'), '1234');
+    await click('Unlock');
+    await screen.findByText('Total Balance');
+    await click('Manage');
+    await click('Adjust Balance');
+    const balance = screen.getByLabelText('Desired Balance (₹)');
+    await user.clear(balance);
+    await user.type(balance, '765');
+
+    const write = storage.saveAccount;
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    const saving = vi.spyOn(storage, 'saveAccount').mockImplementationOnce(async (...args) => {
+      if (timing === 'before') await delayed;
+      return write(...args);
+    });
+    await click('Update');
+    await waitFor(() => expect(saving).toHaveBeenCalledOnce());
+    if (timing === 'after') await screen.findByText(/Updated SBI Savings balance/);
+    const db = await openAppDb(dbName);
+    const previous = await loadSecurityRecord(db);
+    await saveSecurityRecord(db, { ...previous!, updatedAt: '2026-12-01T12:00:00Z' });
+    db.close();
+    fireEvent(window, new Event('focus'));
+    await screen.findByRole('button', { name: 'Unlock with PIN' });
+    if (timing === 'before') {
+      await act(async () => {
+        release();
+        await saving.mock.results[0].value;
+      });
+    }
+    expect(screen.queryByText(/Updated SBI Savings balance/)).not.toBeInTheDocument();
+  });
+
   it('keeps RecordView frictionless while locked: hides chip balances, saves to IndexedDB, and stays on RecordView', async () => {
     const user = userEvent.setup();
     const dbName = nextDbName();

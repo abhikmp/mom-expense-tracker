@@ -2,8 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from '
 import { computeAdjustedStartingBalancePaise } from '../domain/calculations';
 import type { FdCommand, FdDeposit, FdPayment, FdState } from '../domain/fdTypes';
 import { review } from '../domain/fdReview';
-import { postDue } from '../domain/fdLedger';
-import { schedule } from '../domain/fdInterest';
+import { checkAccountName, hasUnpostedPayouts, postDue } from '../domain/fdLedger';
 import { getTodayLocalISO } from '../domain/dates';
 import {
   DEFAULT_CATEGORIES,
@@ -307,8 +306,7 @@ async function guardArchive(tx: AppWrite, accountId: string) {
     if (deposit.accountId === accountId) throw new Error('Outstanding FD deposits remain.');
     if (deposit.terms.recipientId !== accountId) continue;
     payments ??= await tx.objectStore('payments').getAll();
-    const recorded = new Set(payments.filter(p => p.depositId === deposit.id && !p.separate).map(p => p.due));
-    if (schedule(deposit).some(p => !recorded.has(p.due))) throw new Error('Future FD payouts remain.');
+    if (hasUnpostedPayouts(deposit, payments)) throw new Error('Future FD payouts remain.');
   }
 }
 
@@ -434,6 +432,9 @@ export async function saveAccount(
   }
   if (prior && (prior.deleted || JSON.stringify(prior.fd) !== JSON.stringify(account.fd))) {
     throw new StaleDataError();
+  }
+  if (!account.deleted && prior?.name !== account.name) {
+    checkAccountName(await tx.objectStore('accounts').getAll(), account);
   }
   if (account.fd && account.startingBalancePaise !== 0) throw new Error('Fund the FD instead.');
   if (account.archived || account.deleted) await guardArchive(tx, account.id);

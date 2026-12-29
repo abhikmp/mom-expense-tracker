@@ -1,11 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../../src/domain/types';
 import type { FdState } from '../../src/domain/fdTypes';
-import { fund, postDue } from '../../src/domain/fdLedger';
+import { accountHistory, fund, postDue } from '../../src/domain/fdLedger';
 import { review } from '../../src/domain/fdReview';
 import { validateBackupPayload } from '../../src/domain/validation';
 import { buildBackupPayload } from '../../src/export/backup';
-import { buildBalancesCsv, buildPassbookCsv } from '../../src/export/csv';
+import { buildBalancesCsv, buildPassbookCsv, buildTransactionsCsv } from '../../src/export/csv';
 import { openAppDb, loadAppState, loadSecurityRecord, restoreBackupAtomic, saveSecurityRecord } from '../../src/storage/db';
 import { annual50k, sixPayments } from '../domain/fdFixtures';
 
@@ -151,6 +151,30 @@ it('checks retained shares, including partial payments, without charging them tw
   expect(valid(state)).toBe(false);
 });
 
+it('restores the original retained allocation once after reversing withdrawal and funding', () => {
+  const due = '2027-04-01';
+  const deposited = fund(empty, { deposit: annual50k, newAccount: { ...fd, fd: annual50k.terms },
+    existingFd: true, retainedPaise: 350000 }, due);
+  const withdrawn = review(deposited, { type: 'settle', depositId: annual50k.id,
+    destinationId: savings.id, amountPaise: 5350000 }, due).next;
+  const reopened = review(withdrawn, { type: 'reverse', settlementId: withdrawn.deposits[0].settlementId! }, due).next;
+  const reversed = review(reopened, { type: 'reverse', depositId: annual50k.id }, due).next;
+  expect(valid(reversed)).toBe(true);
+  reversed.payments[0].history.at(-1)!.openingAllocation!.amountPaise++;
+  expect(valid(reversed)).toBe(false);
+});
+
+it('exports the original confirmed payment and its reversal exactly once', () => {
+  const reversed = review(confirmed, { type: 'reverse', depositId: sixPayments.id }, today).next;
+  const rows = buildPassbookCsv(reversed, fd.id).split('\r\n').slice(1).map(row => row.split(','));
+  expect(rows.filter(row => row[1] === 'Interest')).toHaveLength(6);
+  expect(rows.filter(row => row[1] === 'FD interest' || row[4] === 'Not paid')).toHaveLength(0);
+  expect(rows.find(row => row[3] === '2026-05-01')?.slice(0, 9)).toEqual([
+    '2026-05-02', 'Interest', sixPayments.id, '2026-05-01', 'Confirmed', '300.00', '310.00', 'Savings', '310.00',
+  ]);
+  expect(rows.filter(row => row[1] === 'FD reversal' && row[8] === '-310.00')).toHaveLength(1);
+});
+
 it('keeps manual links and their reversals, including empty effects for opening receipts', () => {
   for (const source of ['manual', 'included'] as const) {
     const state = structuredClone(original);
@@ -160,6 +184,11 @@ it('keeps manual links and their reversals, including empty effects for opening 
     const linked = review(state, { type: 'link', paymentId: state.payments[2].id,
       transactionId: manual.id, source }, today).next;
     expect(valid(linked)).toBe(true);
+    if (source === 'included') {
+      const history = accountHistory(linked.transactions, savings.id);
+      expect(history.filter(tx => tx.id === manual.id)).toHaveLength(1);
+      expect(buildTransactionsCsv(history, linked.accounts, [], savings.id)).toContain('Cash,300.00,0.00');
+    }
     const reversed = review(linked, { type: 'reverse', depositId: sixPayments.id }, today).next;
     expect(valid(reversed)).toBe(true);
     reversed.transactions.find(t => t.fd?.kind === 'reversal')!.fd!.effects[0].deltaPaise++;

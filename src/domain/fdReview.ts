@@ -1,6 +1,6 @@
 import { computeAccountBalancePaise } from './calculations';
 import { anniversary, schedule } from './fdInterest';
-import { activeSavings, effects, fund, maturities, postDue } from './fdLedger';
+import { activeSavings, effects, fund, hasUnpostedPayouts, maturities, postDue } from './fdLedger';
 import type {
   AccountEffect, DepositReplacement, FdCommand, FdDeposit, FdPayment, FdPreview, FdState,
   PaymentMatches, Settlement, SettlementSnapshot,
@@ -484,12 +484,18 @@ function reverse(draft: Draft, cmd: Command<'reverse'>) {
     reverseDeposit(draft, d);
   } else {
     const { d, tx, successor } = settlementRecords(state, cmd.settlementId);
+    const scheme = record(state.accounts, d.accountId);
+    check(scheme.fd && !scheme.archived && !scheme.deleted, 'An active FD scheme is required');
+    if (d.terms.recipientId !== null && hasUnpostedPayouts(d, state.payments)) {
+      activeSavings(state.accounts, d.terms.recipientId);
+    }
     if (successor) reverseDeposit(draft, successor);
     reverseMovement(draft, tx);
     delete d.closedOn;
     (d.reversedSettlementIds ??= []).push(tx.id);
     delete d.settlementId;
     delete d.successorId;
+    postForDeposit(state, d, draft.today);
   }
   draft.warnings.push('Review reversal');
 }

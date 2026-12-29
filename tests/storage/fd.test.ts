@@ -82,6 +82,38 @@ it('serializes catch-up and withdrawal across connections without counting retri
   expect(settled.settings.changesSinceLastBackup).toBe(3);
 });
 
+it('catches up missed payouts once when reversing an early closure', async () => {
+  const monthly = { ...fd, fd: sixPayments.terms };
+  await applyFdAtomic(db, { type: 'fund', input: { deposit: sixPayments, newAccount: monthly } }, start, epoch);
+  const closed = await applyFdAtomic(db, { type: 'closeEarly', settlements: [{
+    depositId: sixPayments.id, date: start, amountPaise: 5_000_000, destinationId: savings.id,
+  }] }, start, epoch);
+  const reverse = { type: 'reverse', settlementId: closed.deposits[0].settlementId! } as const;
+  const day = '2026-06-01';
+  const preview = review(closed, reverse, day);
+  expect(preview.next.payments.map(p => p.due)).toEqual(['2026-05-01', '2026-06-01']);
+  expect(preview.changes).toContainEqual({ accountId: savings.id, deltaPaise: -4_940_000 });
+  const reopened = await applyFdAtomic(other, reverse, day, epoch, preview.revision);
+  expect(reopened.payments).toEqual(preview.next.payments);
+  expect((await loadAppState(db, day)).payments).toHaveLength(2);
+});
+
+it('enforces unique names for FD additions and renames in the write transaction', async () => {
+  await saveAccount(db, fd);
+  const otherFd = { ...fd, name: 'Other', id: 'other-fd' };
+  await saveAccount(db, otherFd);
+  await expect(saveAccount(other, { ...otherFd, name: ' fd ' })).rejects.toThrow(/unique/i);
+  await expect(saveAccount(other, { ...savings, name: 'FD' })).rejects.toThrow(/unique/i);
+  const added = { ...savings, id: 'second-savings' };
+  await expect(saveAccount(other, { ...added, name: 'Fd' })).rejects.toThrow(/unique/i);
+  await saveAccount(db, added);
+  await expect(saveAccount(other, { ...fd, name: 'Savings' })).rejects.toThrow(/unique/i);
+  await saveAccount(db, { ...fd, archived: true });
+  await softDeleteAccountAtomic(db, fd.id, '2026-04-01T00:00:00Z', epoch);
+  await saveAccount(other, { ...added, name: 'fd' });
+  expect((await loadAppState(db)).accounts.find(a => a.id === added.id)?.name).toBe('fd');
+});
+
 it('rolls back earlier writes on a late settings failure', async () => {
   const beforeFailedWrite = await loadAppState(db);
   failSettingsWrite();

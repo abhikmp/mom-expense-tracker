@@ -203,20 +203,24 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
         if (credit?.fd?.paymentId !== p.id || credit.fd.reversedOn !== d.reversedOn) return false;
       }
     }
-    const share = p.openingAllocation;
+    // Reversal clears the live allocation but preserves the original opening
+    // movement. Historical settlements still need its unallocated remainder.
+    const source = d.reversedOn ? p.history.at(-1)! : p;
+    const share = source.openingAllocation;
     if (share) {
       const opening = movements.get(share.transactionId);
       const total = (allocations.get(share.transactionId) ?? 0) + share.amountPaise;
       if (!opening?.fd || opening.fd.kind !== 'interest' || opening.fd.paymentId !== undefined ||
           opening.fd.depositId !== d.id || total > opening.amountPaise ||
-          share.amountPaise > p.estimatedPaise) return false;
+          share.amountPaise > source.estimatedPaise) return false;
       allocations.set(share.transactionId, total);
     }
-    const included = p.included || p.status === 'included';
-    const amount = p.actualPaise ?? p.estimatedPaise;
+    const included = source.included || source.status === 'included';
+    const amount = source.actualPaise ?? source.estimatedPaise;
     const remainder = amount - (share?.amountPaise ?? 0);
-    const credited = !included && (p.status === 'scheduled' || p.status === 'confirmed');
-    if (credited && (remainder < 0 || share && (p.recipientId !== null || p.manual))) return false;
+    const credited = !included && (source.status === 'scheduled' || source.status === 'confirmed');
+    if (credited && (remainder < 0 || share && (source.recipientId !== null || source.manual))) return false;
+    if (d.reversedOn && source.transactionId) continue;
     if (p.transactionId !== undefined) {
       const tx = movements.get(p.transactionId);
       if (!tx?.fd || tx.fd.kind !== 'interest' || tx.fd.paymentId !== p.id ||
@@ -224,7 +228,7 @@ function validFdState(state: FdState, accountIds: Set<string>): boolean {
           tx.accountId !== (p.recipientId ?? d.accountId) ||
           !receiptDate(p, tx.date) || tx.amountPaise !== (p.manual ? amount : remainder) ||
           included && !p.manual) return false;
-    } else if (p.manual || credited && remainder !== 0) return false;
+    } else if (source.manual || credited && remainder !== 0) return false;
   }
 
   for (const d of deposits) {

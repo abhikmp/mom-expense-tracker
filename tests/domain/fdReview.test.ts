@@ -58,6 +58,23 @@ it('closes only selected deposits and records the difference', () => {
   expect(() => review(earlyClosure.next, close, closureDate)).toThrow();
 });
 
+it('blocks reopening with an inactive scheme or unposted payouts to unavailable Savings', () => {
+  const closed = review(initial, { type: 'closeEarly', settlements: [{
+    depositId: monthly.id, date: today, amountPaise: 6000000, destinationId: savings.id,
+  }] }, today).next;
+  const settlementId = closed.deposits[0].settlementId!;
+  const reverse = { type: 'reverse', settlementId } as const;
+  const inactive = (id: string) => ({ ...closed, accounts: closed.accounts.map(a =>
+    a.id === id ? { ...a, archived: true } : a) });
+  expect(() => review(inactive('fd'), reverse, today)).toThrow(/active FD/i);
+  expect(() => review(inactive('savings'), reverse, today)).toThrow(/active Savings/i);
+  const destination = { ...savings, id: 'other' };
+  const archived = inactive('savings');
+  archived.accounts.push(destination);
+  expect(() => review(archived, { type: 'correct', settlementId,
+    replacement: { date: '2026-06-01', destinationId: destination.id } }, '2026-06-01')).toThrow(/active Savings/i);
+});
+
 it('can pay pending interest after closure', () => {
   const marked = review(initial, pending, today).next;
   const closed = review(marked, { type: 'closeEarly', settlements: [{ depositId: monthly.id, date: today,

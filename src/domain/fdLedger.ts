@@ -16,7 +16,20 @@ export interface Funding {
 }
 
 export function accountHistory(transactions: Transaction[], accountId: string): Transaction[] {
-  return transactions.filter(tx => effects(tx).some(effect => effect.accountId === accountId));
+  return transactions.filter(tx => tx.accountId === accountId ||
+    effects(tx).some(effect => effect.accountId === accountId));
+}
+
+export function checkAccountName(accounts: BankAccount[], candidate: BankAccount) {
+  const name = candidate.name.trim().toLowerCase();
+  const conflict = accounts.some(account => account.id !== candidate.id && !account.deleted &&
+    (candidate.fd || account.fd) && account.name.trim().toLowerCase() === name);
+  if (conflict || (candidate.fd && !name)) throw new Error('Fixed deposit names must be unique.');
+}
+
+export function hasUnpostedPayouts(deposit: FdDeposit, payments: FdPayment[]) {
+  const recorded = new Set(payments.filter(p => p.depositId === deposit.id && !p.separate).map(p => p.due));
+  return schedule(deposit).some(p => !recorded.has(p.due));
 }
 
 export function activeSavings(accounts: BankAccount[], id: string): BankAccount {
@@ -42,10 +55,8 @@ export function fund(state: FdState, input: Funding, today: string): FdState {
     throw new Error('An active FD scheme is required');
   }
   if (newAccount) {
-    const name = newAccount.name.trim().toLowerCase();
-    if (!name || newAccount.startingBalancePaise !== 0 || state.accounts.some(account =>
-      account.id === accountId || (!account.deleted && account.name.trim().toLowerCase() === name)
-    )) {
+    checkAccountName(state.accounts, newAccount);
+    if (newAccount.startingBalancePaise !== 0 || state.accounts.some(account => account.id === accountId)) {
       throw new Error('A new FD requires a unique name and zero opening balance');
     }
   }
@@ -152,6 +163,7 @@ function postPayments(
     for (const credit of schedule(deposit)) {
       if (credit.due > date) break;
       if (occupied.has([deposit.id, credit.due].join(':'))) continue;
+      if (recipientId !== null) activeSavings(state.accounts, recipientId);
       const base = `fd-payment-${deposit.id}-${credit.due}`;
       let id = base;
       for (let n = 1; recorded.has(id); n++) id = base + '-' + n;
