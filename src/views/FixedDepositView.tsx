@@ -4,7 +4,8 @@ import { FdFundingForm } from '../components/FdFundingForm';
 import { FdPassbook } from '../components/FdPassbook';
 import { LockedCard } from '../components/LockedCard';
 import { TopBar } from '../components/TopBar';
-import { computeAccountBalancePaise, computeTotalActiveBalancePaise, effects } from '../domain/calculations';
+import { computeAccountBalancePaise, computeTotalActiveBalancePaise } from '../domain/calculations';
+import { heldAmount } from '../components/FdReviewDialog';
 import { getTodayLocalISO } from '../domain/dates';
 import { anniversary, estimate } from '../domain/fdInterest';
 import { maturities } from '../domain/fdLedger';
@@ -33,13 +34,15 @@ export function MaturityNotices({ accountId }: { accountId?: string }) {
   if (app.isLocked) return null;
   return maturities(app, getTodayLocalISO()).filter(d => !accountId || d.accountId === accountId).map(d => {
     const account = app.accounts.find(a => a.id === d.accountId);
-    const retained = app.transactions.filter(tx => tx.fd?.depositId === d.id && tx.fd.kind === 'interest')
-      .flatMap(effects).filter(e => e.accountId === d.accountId)
-      .reduce((sum, e) => sum + e.deltaPaise, 0);
+    const amountPaise = heldAmount(app, d);
     return (
       <section className="card fd-notice" key={d.id}>
         <b>FD matured · {dateLabel(anniversary(d.start, d.terms.termMonths))}</b>
-        <div>{account?.name} · {money(d.principalPaise + retained)}</div>
+        <div>{account?.name} · {money(amountPaise)}</div>
+        <button type="button" className="btn btn-primary btn-sm"
+          onClick={() => app.setFdReview({ type: 'settle', depositId: d.id, amountPaise, destinationId: '' })}>
+          Withdraw or reinvest
+        </button>
         {!accountId && <button type="button" className="btn btn-secondary btn-sm"
           onClick={() => app.openFixedDeposit(d.accountId)}>View fixed deposit</button>}
       </section>
@@ -82,6 +85,8 @@ function DepositDetails({ accountId }: { accountId: string }) {
     .reduce((sum, p) => sum + (p.actualPaise ?? p.estimatedPaise), 0);
   const pending = payments.filter(p => p.status === 'pending')
     .reduce((sum, p) => sum + p.estimatedPaise, 0);
+  const early = rows.filter(({ deposit }) =>
+    anniversary(deposit.start, deposit.terms.termMonths) > getTodayLocalISO());
   const schedule = terms.schedule === 'custom' ? 'Every ' + terms.customMonths + ' months'
     : terms.schedule === 'maturity' ? 'At maturity' : terms.schedule;
 
@@ -142,6 +147,14 @@ function DepositDetails({ accountId }: { accountId: string }) {
             <tfoot><tr><th>Total</th><td>{money(principal)}</td><td /><td>{money(interest)}</td></tr></tfoot>
           </table>
         ) : <p>No active deposits</p>}
+        {mode === 'summary' && early.length > 0 && (
+          <button type="button" className="btn btn-secondary btn-sm fd-action"
+            onClick={() => app.setFdReview({ type: 'closeEarly', settlements: early.map(({ deposit }) => ({
+              depositId: deposit.id, amountPaise: heldAmount(app, deposit), destinationId: '',
+            })) })}>
+            Early withdrawal
+          </button>
+        )}
       </section>
     </>
   );

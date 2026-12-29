@@ -11,7 +11,8 @@ import type {
   TransactionType,
 } from '../domain/types';
 import { validateTransactionAmount } from '../domain/validation';
-import { useApp } from '../state/AppContext';
+import { matchingPayments, useApp } from '../state/AppContext';
+import { FdReviewDialog } from './FdReviewDialog';
 
 export interface EditTransactionDialogProps {
   txId: string | null;
@@ -77,7 +78,9 @@ function EditTransactionForm({
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const txAccounts = accounts.filter((a) => (!a.archived && !a.deleted) || a.id === tx.accountId);
+  const app = useApp();
+  const match = matchingPayments(app, tx)[0];
+  const txAccounts = accounts.filter((a) => !a.fd && ((!a.archived && !a.deleted) || a.id === tx.accountId));
   const txCategories = categories.filter((c) => !c.hidden || c.id === tx.categoryId);
 
   const baseModeOpts = getBaseModeOptions(typeKey, settings);
@@ -324,6 +327,10 @@ function EditTransactionForm({
           </div>
         </div>
 
+        {match && <button type="button" className="btn btn-secondary" onClick={() => {
+          onClose();
+          app.setFdReview({ type: 'link', paymentId: match.id, transactionId: tx.id });
+        }}>Link FD interest</button>}
         <div className="row-between" style={{ flexWrap: 'wrap' }}>
           <button
             type="button"
@@ -355,6 +362,20 @@ export function EditTransactionDialog({ txId, onClose }: EditTransactionDialogPr
 
   const tx = txId ? transactions.find((item) => item.id === txId) ?? null : null;
   if (!tx) return null;
+  if (tx.fd) {
+    const { paymentId, kind, depositId, reversedOn } = tx.fd;
+    if (reversedOn || kind === 'reversal' || (kind === 'interest' && !paymentId)) {
+      return <DialogShell title="FD history" onCancel={onClose}>
+        <p>{tx.date} · {formatRupees(tx.amountPaise)}</p>
+        <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+      </DialogShell>;
+    }
+    const command = paymentId
+      ? { type: 'payment' as const, paymentId, status: 'confirmed' as const, included: false }
+      : kind === 'funding' ? { type: 'correct' as const, depositId, replacement: {} }
+      : { type: 'correct' as const, settlementId: tx.id, replacement: {} };
+    return <FdReviewDialog key={tx.id} command={command} onClose={onClose} />;
+  }
 
   return (
     <EditTransactionForm

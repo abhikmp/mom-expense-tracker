@@ -5,6 +5,7 @@ import { getTodayLocalISO } from '../domain/dates';
 import { formatRupees as money } from '../domain/money';
 import { downloadPassbook } from '../export/csv';
 import { useApp } from '../state/AppContext';
+import { depositLabel } from './FdReviewDialog';
 
 const labels = {
   scheduled: 'Scheduled credit', included: 'Already included', confirmed: 'Confirmed',
@@ -28,11 +29,13 @@ export function FdPassbook({ accountId }: { accountId: string }) {
   const deposits = app.deposits.filter(d => d.accountId === accountId)
     .sort((a, b) => a.start.localeCompare(b.start));
   function paymentDetails(payment: FdPayment) {
+    const deposit = deposits.find(d => d.id === payment.depositId)!;
     const received = payment.status !== 'pending' && payment.status !== 'unpaid';
     const status = payment.included && payment.status === 'confirmed'
       ? 'Confirmed (Already included)' : labels[payment.status];
     return (
       <>
+        <div>{depositLabel(app, deposit)}</div>
         <div>{status}</div>
         <div>Due {payment.due} · Estimated {money(payment.originalEstimatePaise ?? payment.estimatedPaise)}</div>
         {received && <div>Received {money(payment.actualPaise ?? payment.estimatedPaise)}</div>}
@@ -43,6 +46,13 @@ export function FdPassbook({ accountId }: { accountId: string }) {
             {' · '}{name(entry.recipientId ?? accountId)} {entry.note}
           </div>
         ))}
+        {!deposit.reversedOn && (
+          <button className="btn btn-secondary btn-sm fd-action" type="button"
+            onClick={() => app.setFdReview({ type: 'payment', paymentId: payment.id,
+              status: payment.status, included: payment.status === 'included' || !!payment.included })}>
+            Review payment
+          </button>
+        )}
       </>
     );
   }
@@ -79,12 +89,43 @@ export function FdPassbook({ accountId }: { accountId: string }) {
       renewal: 'Renewal', reversal: 'Reversal',
       interest: fd.paymentId ? 'Interest credited' : 'Retained opening interest',
     }[fd.kind];
+    const editable = !fd.reversedOn && ['funding', 'withdrawal', 'renewal'].includes(fd.kind);
+    const funding = fd.kind === 'funding';
+    const canDelete = funding && !deposit.closedOn &&
+      !app.payments.some(p => p.depositId === deposit.id) &&
+      !app.transactions.some(t => t.id !== tx.id &&
+        (t.fd?.depositId === deposit.id || t.fd?.linkedDepositId === deposit.id));
+    const details = payment ? paymentDetails(payment) : (
+      <>
+        {(funding || fd.kind === 'renewal') &&
+          <><div>{depositLabel(app, deposit)}</div>
+            <div>{Number(months.toFixed(2))} months · Estimated interest {money(interestPaise)}</div></>}
+        {tx.note && <div>{tx.note}</div>}
+        {!!fd.differencePaise && <div>Settlement difference {money(fd.differencePaise)}</div>}
+        {editable && (
+          <div className="row-gap-8 fd-action">
+            <button type="button" className="btn btn-secondary btn-sm"
+              onClick={() => app.setFdReview(funding
+                ? { type: 'correct', depositId: deposit.id, replacement: {} }
+                : { type: 'correct', settlementId: tx.id, replacement: {} })}>
+              {funding ? 'Correct deposit' : 'Review settlement'}
+            </button>
+            {(!funding || !deposit.closedOn) && (
+              <button type="button" className="btn btn-danger-outline btn-sm"
+                onClick={() => app.setFdReview(canDelete ? { type: 'delete', depositId: deposit.id }
+                  : funding ? { type: 'reverse', depositId: deposit.id }
+                  : { type: 'reverse', settlementId: tx.id })}>
+                {canDelete ? 'Delete deposit' : funding ? 'Reverse deposit' : 'Reverse settlement'}
+              </button>
+            )}
+          </div>
+        )}
+      </>
+    );
     events.push({
       id: tx.id, date: tx.date, title, amount: tx.amountPaise,
       description: movement.map(e => name(e.accountId)).join(' → ') + (fd.reversedOn ? ' · Reversed' : ''),
-      details: payment ? paymentDetails(payment) : fd.kind === 'funding' || fd.kind === 'renewal'
-        ? <div>{Number(months.toFixed(2))} months · Estimated interest {money(interestPaise)}</div>
-        : tx.note,
+      details: editable || payment || tx.note || fd.differencePaise ? details : undefined,
     });
   }
   for (const deposit of deposits) {

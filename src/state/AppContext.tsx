@@ -11,7 +11,7 @@ import {
 import type { IDBPDatabase } from 'idb';
 import { computeAdjustedStartingBalancePaise } from '../domain/calculations';
 import { review } from '../domain/fdReview';
-import type { FdCommand, FdPreview, FdState } from '../domain/fdTypes';
+import type { FdCommand, FdPayment, FdPreview, FdState } from '../domain/fdTypes';
 import { getCurrentMonthYM, getTodayLocalISO } from '../domain/dates';
 import { formatRupees } from '../domain/money';
 import {
@@ -77,6 +77,8 @@ export interface NavigateOptions {
 }
 
 export interface AppContextValue extends FdState {
+  fdReview: FdCommand | null;
+  setFdReview(command: FdCommand | null): void;
   previewFd(command: FdCommand): FdPreview;
   commitFd(command: FdCommand, revision: string): Promise<void>;
   loading: boolean;
@@ -172,6 +174,17 @@ const STORAGE_REFRESH_ERROR = 'Could not refresh on-device data. Please reload t
 const STORAGE_OPEN_ERROR =
   'Could not open on-device storage. Please make sure browser storage is allowed and reload.';
 
+export function matchingPayments(state: FdState, tx: Transaction): FdPayment[] {
+  if (tx.fd || tx.type !== 'deposit' || tx.direction !== 'incoming') return [];
+  return state.payments.filter(payment => {
+    const deposit = state.deposits.find(d => d.id === payment.depositId);
+    return deposit && !deposit.reversedOn && !payment.manual && payment.status !== 'unpaid' &&
+      (payment.recipientId ?? deposit.accountId) === tx.accountId &&
+      (payment.actualPaise ?? payment.estimatedPaise) === tx.amountPaise &&
+      (payment.actualDate ?? payment.due) === tx.date;
+  });
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
 export function createId(prefix: string): string {
@@ -221,7 +234,12 @@ export function AppProvider({
   const [pinCooldownUntil, setPinCooldownUntil] = useState(0);
   const [failedMasterAttempts, setFailedMasterAttempts] = useState(0);
   const [masterCooldownUntil, setMasterCooldownUntil] = useState(0);
-  const [lastDeletedTx, setLastDeletedTx] = useState<Transaction | null>(null);
+  const [fdReview, setFdReview] = useState<FdCommand | null>(null);
+  const [lastDeletion, setLastDeletion] = useState<{
+    tx: Transaction;
+    undo?: Extract<FdCommand, { type: 'undo' }>;
+  } | null>(null);
+  const lastDeletedTx = lastDeletion?.tx ?? null;
   const [dataEpoch, setDataEpoch] = useState<string>('initial');
 
   const hasPin = securityRecord !== null;
@@ -362,7 +380,7 @@ export function AppProvider({
       setStatusToast(null);
       setStatusToastTone('success');
       setStatusToastDurationMs(null);
-      setLastDeletedTx(null);
+      setLastDeletion(null);
     }, statusToastDurationMs);
     return () => window.clearTimeout(timer);
   }, [statusToast, statusToastDurationMs, statusToastSeq]);
@@ -437,7 +455,7 @@ export function AppProvider({
             : null;
       if (!resolvedOptions.isDeleteUndo) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
       }
       setStatusToastSeq((n) => n + 1);
       setStatusToastDurationMs(durationMs);
@@ -452,7 +470,7 @@ export function AppProvider({
     setStatusToast(null);
     setStatusToastTone('success');
     setStatusToastDurationMs(null);
-    setLastDeletedTx(null);
+    setLastDeletion(null);
   }, []);
 
   const dismissBackupReminder = useCallback(() => {
@@ -472,7 +490,7 @@ export function AppProvider({
       pendingUndoEpochRef.current += 1;
       updateUnlocked(false);
       setPinModalMode(null);
-      setLastDeletedTx(null);
+      setLastDeletion(null);
       backgroundedAtRef.current = null;
       if (view === 'fd' || view === 'bank-tx' || view === 'all') {
         setView('home');
@@ -489,7 +507,7 @@ export function AppProvider({
 
   const applyCrossTabDataSync = useCallback((loaded: AppDbState) => {
     pendingUndoEpochRef.current += 1;
-    setLastDeletedTx(null);
+    setLastDeletion(null);
     setStatusToast(null);
     setStatusToastTone('success');
     setStatusToastDurationMs(null);
@@ -515,7 +533,7 @@ export function AppProvider({
   const applyDataRefresh = useCallback((loaded: AppDbState, invalidateUndo = true) => {
     if (invalidateUndo) {
       pendingUndoEpochRef.current += 1;
-      setLastDeletedTx(null);
+      setLastDeletion(null);
     }
     themeToggledDuringInitRef.current = false;
     dataEpochRef.current = loaded.dataEpoch;
@@ -562,7 +580,7 @@ export function AppProvider({
         setSecurityRecord(latest);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         setPinModalMode((prev) =>
           prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
             ? null
@@ -718,7 +736,7 @@ export function AppProvider({
         onError?.();
         if (error instanceof StaleDataError) {
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           await syncSecurityFromDb(true).catch(() => {});
           showToast('App data was reset or updated in another tab. Refreshing.', 'error');
           throw error;
@@ -742,11 +760,24 @@ export function AppProvider({
       const next = await applyFdAtomic(db, command, getTodayLocalISO(), dataEpoch, revision,
         securityRecordRef.current?.updatedAt ?? null);
       applyDataRefresh(next);
-      if (command.type === 'fund') showToast('Fixed deposit saved.');
+      if (command.type === 'delete' && !checkIsLocked()) {
+        const funding = transactions.find(tx => tx.fd?.depositId === command.depositId && tx.fd.kind === 'funding')!;
+        setLastDeletion({
+          tx: funding,
+          undo: { type: 'undo', depositId: command.depositId,
+            beforeDelete: { accounts, transactions, deposits, payments } },
+        });
+        showToast('Deposit deleted and balances updated.', 'error', { durationMs: 4000, isDeleteUndo: true });
+      } else if (command.type === 'fund') showToast('Fixed deposit saved.');
+      else if (command.type !== 'catchUp' && !checkIsLocked()) {
+        setSaveBanner(null);
+        showToast(command.type === 'undo' ? 'Deposit restored.' : 'FD changes saved.');
+      }
       try {
         broadcastChannelRef.current?.postMessage({ type: 'fd-changed' });
       } catch { /* Channel closed during teardown. */ }
-    }), [applyDataRefresh, checkIsLocked, dataEpoch, getDb, loading, runWithErrorToast, showToast]);
+    }), [accounts, transactions, deposits, payments, applyDataRefresh, checkIsLocked, dataEpoch,
+      getDb, loading, runWithErrorToast, showToast]);
 
   const toggleTheme = useCallback(async () => {
     themeToggledDuringInitRef.current = true;
@@ -807,13 +838,15 @@ export function AppProvider({
           setSaveBannerSeq((n) => n + 1);
           setSaveBanner(`Saved ${label} (${formatRupees(record.amountPaise)}) to ${accName}.`);
           setPreselectedAccountId(null);
-          if (!(hasPin && !isUnlocked)) {
+          if (!(hasPin && !isUnlocked) && !checkIsLocked()) {
             setView('home');
+            const [match] = matchingPayments({ accounts, deposits, payments, transactions }, record);
+            if (match) setFdReview({ type: 'link', paymentId: match.id, transactionId: record.id });
           }
           return record;
         }
       ),
-    [accounts, categories, getDb, hasPin, isUnlocked, runWithErrorToast]
+    [accounts, categories, deposits, payments, transactions, checkIsLocked, getDb, hasPin, isUnlocked, runWithErrorToast]
   );
 
   const updateTransaction = useCallback(
@@ -830,8 +863,12 @@ export function AppProvider({
         setTransactions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setSettings(nextSettings);
         showToast('Updated entry and recalculated bank balances.');
+        if (!checkIsLocked()) {
+          const [match] = matchingPayments({ accounts, deposits, payments, transactions }, updated);
+          if (match) setFdReview({ type: 'link', paymentId: match.id, transactionId: updated.id });
+        }
       }),
-    [getDb, runWithErrorToast, showToast]
+    [accounts, deposits, payments, transactions, checkIsLocked, getDb, runWithErrorToast, showToast]
   );
 
   const deleteTransaction = useCallback(
@@ -844,11 +881,11 @@ export function AppProvider({
         setSettings(nextSettings);
         if (checkIsLocked()) {
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           return;
         }
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(targetTx);
+        setLastDeletion(targetTx && { tx: targetTx });
         showToast('Transaction deleted and balances updated.', 'error', {
           durationMs: 4000,
           isDeleteUndo: true,
@@ -864,6 +901,12 @@ export function AppProvider({
     undoInFlightRef.current = true;
     try {
       const db = await getDb();
+      if (lastDeletion?.undo) {
+        if (pendingUndoEpochRef.current !== attemptEpoch || checkIsLocked()) return;
+        const command = lastDeletion.undo;
+        await commitFd(command, previewFd(command).revision);
+        return;
+      }
       const nextSettings = await restoreDeletedTransactionAtomic(
         db,
         txToRestore,
@@ -875,21 +918,25 @@ export function AppProvider({
       setSettings(nextSettings);
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         showToast('Transaction restored and balances updated.', 'success');
       } else {
-        setLastDeletedTx(null);
+        setLastDeletion(null);
       }
     } catch (error) {
+      if (lastDeletion?.undo) {
+        setLastDeletion(null);
+        return;
+      }
       if (error instanceof StaleDataError) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         await syncSecurityFromDb(true).catch(() => {});
         showToast('App data was reset or updated in another tab. Refreshing.', 'error');
         return;
       }
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
-        setLastDeletedTx(txToRestore);
+        setLastDeletion({ tx: txToRestore });
         showToast('Could not restore this entry. Please try again.', 'error', {
           isDeleteUndo: true,
         });
@@ -897,7 +944,7 @@ export function AppProvider({
     } finally {
       undoInFlightRef.current = false;
     }
-  }, [checkIsLocked, getDb, lastDeletedTx, showToast, syncSecurityFromDb]);
+  }, [checkIsLocked, getDb, lastDeletion, lastDeletedTx, commitFd, previewFd, showToast, syncSecurityFromDb]);
 
   const verifyCurrentPin = useCallback(
     async (
@@ -1481,7 +1528,7 @@ export function AppProvider({
           const db = await getDb();
           const restored = await restoreBackupAtomic(db, payload, dataEpoch);
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           dataEpochRef.current = restored.dataEpoch;
           setDataEpoch(restored.dataEpoch);
           setAccounts(restored.accounts);
@@ -1517,7 +1564,7 @@ export function AppProvider({
         const db = await getDb();
         const reset = await clearAllDataAtomic(db, dataEpoch);
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         securityRecordRef.current = null;
         setSecurityRecord(null);
         updateUnlocked(false);
@@ -1564,6 +1611,8 @@ export function AppProvider({
       loading,
       deposits,
       payments,
+      fdReview,
+      setFdReview,
       previewFd,
       commitFd,
       accounts,
@@ -1636,6 +1685,8 @@ export function AppProvider({
       loading,
       deposits,
       payments,
+      fdReview,
+      setFdReview,
       previewFd,
       commitFd,
       accounts,

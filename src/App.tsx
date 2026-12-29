@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { EditTransactionDialog } from './components/EditTransactionDialog';
+import { FdReviewDialog } from './components/FdReviewDialog';
 import { PinModal } from './components/PinModal';
 import { AppProvider, useApp } from './state/AppContext';
 import { AllTransactionsView } from './views/AllTransactionsView';
@@ -14,12 +15,13 @@ import { RecordView } from './views/RecordView';
  * Main mobile phone-frame shell coordinating active view rendering, bottom navigation, and edit dialog.
  */
 export function AppShell() {
-  const { loading, view, isLocked, dataEpoch, transactions, navigate } = useApp();
+  const { loading, view, isLocked, dataEpoch, transactions, navigate, fdReview, setFdReview } = useApp();
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingTxId(null);
-  }, [dataEpoch]);
+    setFdReview(null);
+  }, [dataEpoch, setFdReview]);
 
   useEffect(() => {
     if (editingTxId && !transactions.some((item) => item.id === editingTxId)) {
@@ -30,8 +32,9 @@ export function AppShell() {
   useEffect(() => {
     if (isLocked) {
       setEditingTxId(null);
+      setFdReview(null);
     }
-  }, [isLocked]);
+  }, [isLocked, setFdReview]);
 
   if (loading) {
     return (
@@ -75,6 +78,8 @@ export function AppShell() {
         txId={isLocked ? null : editingTxId}
         onClose={() => setEditingTxId(null)}
       />
+      {fdReview && !isLocked &&
+        <FdReviewDialog key={fdReview.type} command={fdReview} onClose={() => setFdReview(null)} />}
       <PinModal />
     </div>
   );

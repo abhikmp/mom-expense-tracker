@@ -261,7 +261,7 @@ export function HomeView({ onEditTx }: HomeViewProps) {
               <div className="card-header card-header-padded">
                 <div>
                   <h2 className="section-title">Last 10 Transactions</h2>
-                  <p className="sub-caption">{recent10.some(tx => tx.fd) ? 'Tap an FD entry to view its deposit. Tap other entries to edit or delete.' : 'Tap any entry to edit or delete'}</p>
+                  <p className="sub-caption">{recent10.some(tx => tx.fd) ? 'Tap an FD entry to open its deposit. Review it in the passbook. Tap other entries to edit or delete.' : 'Tap any entry to edit or delete'}</p>
                 </div>
                 <button
                   type="button"

@@ -550,3 +550,14 @@ button { touch-action: manipulation; }
 .fd-event summary .fd-line::after { content: '\2304 '; }
 .fd-event[open] summary .fd-line::after { transform: rotate(180deg); }
 .fd-notice { display: grid; gap: 6px; }
+.fd-notice, .fd-review { overflow-wrap: anywhere; }
+.fd-action { margin-top: 12px; flex-wrap: wrap; }
+.fd-review .field-label { margin: 0; min-width: 0; }
+.fd-review .text-input, .fd-review .select-input { margin-top: 6px; min-width: 0; }
+.fd-review .fd-line { align-items: baseline; flex-wrap: wrap; }
+.fd-review .fd-line b { flex-shrink: 1; }
+.fd-review small { display: block; color: var(--color-muted-foreground); }
+.fd-review fieldset { min-width: 0; margin: 0; border: 1px solid var(--color-rule); padding: 12px; }
+.fd-review p { margin: 0; }
+.fd-review .row-gap-8 { flex-wrap: wrap; }
+.fd-review .fd-changes { border-top: 1px solid var(--color-rule); padding-top: 12px; }
