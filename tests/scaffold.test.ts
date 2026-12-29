@@ -43,7 +43,7 @@ describe('Project scaffold and defaults', () => {
       version: string;
     };
     expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(pkg.version).toBe('1.1.0');
+    expect(pkg.version).toBe('2.0.0');
   });
 
   it('includes GitHub issue templates with native issue types, ui/ux label, and priorities', () => {

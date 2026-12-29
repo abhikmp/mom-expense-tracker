@@ -4,6 +4,7 @@ import { LockedCard } from '../components/LockedCard';
 import { TopBar } from '../components/TopBar';
 import { TransactionRow } from '../components/TransactionRow';
 import { computeAccountBalancePaise, getSortedTransactions } from '../domain/calculations';
+import { accountHistory } from '../domain/fdLedger';
 import { formatRupees } from '../domain/money';
 import { useApp } from '../state/AppContext';
 import { HomeView } from './HomeView';
@@ -50,7 +51,8 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
     );
   }
 
-  const bankTxs = getSortedTransactions(transactions).filter((t) => t.accountId === acc.id);
+  const sorted = getSortedTransactions(transactions);
+  const bankTxs = accountHistory(sorted, acc.id);
   const balancePaise = computeAccountBalancePaise(acc, transactions);
 
   return (
@@ -63,7 +65,7 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => void exportCsv('bank', bankTxs, acc.name).catch(() => {})}
+            onClick={() => void exportCsv('bank', bankTxs, acc.id).catch(() => {})}
           >
             <ShareNetwork size={16} aria-hidden="true" />
             <span>Export ({bankTxs.length})</span>
@@ -97,7 +99,7 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
           <div className="card-header card-header-padded">
             <div>
               <h2 className="section-title">Account History</h2>
-              <p className="sub-caption">Tap any entry to edit or delete</p>
+              <p className="sub-caption">{bankTxs.some(tx => tx.fd) ? 'Tap an FD entry to view its deposit. Tap other entries to edit or delete.' : 'Tap any entry to edit or delete'}</p>
             </div>
           </div>
           {bankTxs.length === 0 ? (
@@ -110,6 +112,7 @@ export function BankHistoryView({ onEditTx }: BankHistoryViewProps) {
                 <TransactionRow
                   key={tx.id}
                   tx={tx}
+                  accountId={acc.id}
                   hideAccount
                   onSelect={(item) => onEditTx(item.id)}
                 />

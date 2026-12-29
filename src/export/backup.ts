@@ -30,18 +30,24 @@ export function triggerBlobDownload(
 }
 
 /**
- * Builds a schemaVersion 1 JSON backup payload preserving integer `*Paise` fields and custom modes.
+ * Keep Savings-only files readable by version 1 clients.
  */
 export function buildBackupPayload(params: {
   accounts: BankAccount[];
   categories: Category[];
   transactions: Transaction[];
+  deposits?: BackupPayload['deposits'];
+  payments?: BackupPayload['payments'];
   settings: AppSettings;
   exportedAt?: string;
 }): BackupPayload {
+  const { deposits = [], payments = [] } = params;
+  const hasFd = deposits.length || payments.length ||
+    params.accounts.some(a => a.fd) || params.transactions.some(t => t.fd);
   return {
     _note: PAISE_NOTE,
-    schemaVersion: 1,
+    schemaVersion: hasFd ? 2 : 1,
+    ...(hasFd ? { deposits: [...deposits], payments: [...payments] } : {}),
     exportedAt: params.exportedAt ?? new Date().toISOString(),
     accounts: [...params.accounts],
     categories: [...params.categories],

@@ -145,3 +145,15 @@ describe('slugifyAccountName', () => {
     expect(slugifyAccountName('---')).toBe('account');
   });
 });
+
+it('rejects legacy FD fields, duplicate keys and impossible dates', () => {
+  const p = makeValidPayload();
+  for (const invalid of [
+    { ...p, deposits: [] }, { ...p, payments: [] },
+    { ...p, accounts: [{ ...p.accounts[0], fd: {} }] },
+    { ...p, transactions: [{ ...p.transactions[0], fd: {} }] },
+    { ...p, transactions: [...p.transactions, ...p.transactions] },
+    { ...p, categories: [...p.categories, ...p.categories] },
+    { ...p, transactions: [{ ...p.transactions[0], date: '2026-02-29' }] },
+  ]) expect(validateBackupPayload(invalid).valid).toBe(false);
+});

@@ -76,7 +76,7 @@ export function Banners() {
         )
       )}
 
-      {saveBanner && (
+      {saveBanner && (!isLocked || view === 'record') && (
         <div className="banner banner-success" role="status">
           <div className="banner-copy">
             <Check size={18} aria-hidden="true" />

@@ -325,7 +325,7 @@ describe('IndexedDB persistence layer', () => {
     expect(afterFailed.accounts.map((a) => a.id)).toEqual(['acc-closed']);
   });
 
-  it('upgrades an existing v1 database to v2 preserving all data and creating the security store', async () => {
+  it('upgrades an existing v1 database to v3 preserving all data and creating the security store', async () => {
     testCounter += 1;
     const dbName = `mom-expense-v1-upgrade-${Date.now()}-${testCounter}`;
 
@@ -356,7 +356,7 @@ describe('IndexedDB persistence layer', () => {
     const upgradedDb = await openAppDb(dbName);
     openDbs.push(upgradedDb);
 
-    expect(upgradedDb.version).toBe(2);
+    expect(upgradedDb.version).toBe(3);
     expect(upgradedDb.objectStoreNames.contains('security')).toBe(true);
 
     const state = await loadAppState(upgradedDb);

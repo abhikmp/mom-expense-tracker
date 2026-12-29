@@ -138,6 +138,25 @@ const transactions: Transaction[] = [
 ];
 
 describe('account balance calculations', () => {
+  it('uses only linked effects when adjusting either account’s starting balance', () => {
+    const linked: Transaction = {
+      ...transactions[0],
+      type: 'transfer',
+      direction: 'outgoing',
+      amountPaise: 30000,
+      fd: {
+        depositId: 'deposit',
+        kind: 'funding',
+        effects: [
+          { accountId: 'acc-sbi', deltaPaise: -30000 },
+          { accountId: 'acc-hdfc', deltaPaise: 30000 },
+        ],
+      },
+    };
+    expect(computeAdjustedStartingBalancePaise(100000, 'acc-sbi', [linked])).toBe(130000);
+    expect(computeAdjustedStartingBalancePaise(100000, 'acc-hdfc', [linked])).toBe(70000);
+  });
+
   it('computes net transactions and account balance adding deposits + incoming transfers and subtracting expenses + outgoing transfers', () => {
     // SBI: start 100000 - 30000 + 50000 + 20000 - 10000 = 130000 (net +30000)
     expect(computeNetTransactionsPaise('acc-sbi', transactions)).toBe(30000);

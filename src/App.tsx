@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { EditTransactionDialog } from './components/EditTransactionDialog';
+import { FdReviewDialog } from './components/FdReviewDialog';
 import { PinModal } from './components/PinModal';
 import { AppProvider, useApp } from './state/AppContext';
 import { AllTransactionsView } from './views/AllTransactionsView';
 import { BankHistoryView } from './views/BankHistoryView';
+import { FixedDepositView } from './views/FixedDepositView';
 import { HomeView } from './views/HomeView';
 import { ManageView } from './views/ManageView';
 import { RecordView } from './views/RecordView';
@@ -13,12 +15,15 @@ import { RecordView } from './views/RecordView';
  * Main mobile phone-frame shell coordinating active view rendering, bottom navigation, and edit dialog.
  */
 export function AppShell() {
-  const { loading, view, isLocked, dataEpoch, transactions, navigate } = useApp();
+  const {
+    loading, securityUnresolved, storageError, view, isLocked, dataEpoch, transactions, navigate, fdReview, setFdReview,
+  } = useApp();
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
 
   useEffect(() => {
     setEditingTxId(null);
-  }, [dataEpoch]);
+    setFdReview(null);
+  }, [dataEpoch, setFdReview]);
 
   useEffect(() => {
     if (editingTxId && !transactions.some((item) => item.id === editingTxId)) {
@@ -29,10 +34,11 @@ export function AppShell() {
   useEffect(() => {
     if (isLocked) {
       setEditingTxId(null);
+      setFdReview(null);
     }
-  }, [isLocked]);
+  }, [isLocked, setFdReview]);
 
-  if (loading) {
+  if (loading || securityUnresolved) {
     return (
       <div className="phone-frame">
         <header className="android-topbar">
@@ -41,9 +47,9 @@ export function AppShell() {
           </div>
         </header>
         <div className="phone-scroll">
-          <section className="card" aria-label="Loading">
+          <section className="card" aria-label={securityUnresolved ? 'Storage error' : 'Loading'}>
             <p className="sub-caption" style={{ margin: 0 }}>
-              Loading your accounts…
+              {securityUnresolved ? storageError : 'Loading your accounts…'}
             </p>
           </section>
         </div>
@@ -53,6 +59,7 @@ export function AppShell() {
 
   return (
     <div className="phone-frame">
+      {view === 'fd' && <FixedDepositView />}
       {view === 'home' && <HomeView onEditTx={setEditingTxId} />}
       {view === 'record' && <RecordView />}
       {view === 'bank-tx' && <BankHistoryView onEditTx={setEditingTxId} />}
@@ -73,6 +80,8 @@ export function AppShell() {
         txId={isLocked ? null : editingTxId}
         onClose={() => setEditingTxId(null)}
       />
+      {fdReview && !isLocked &&
+        <FdReviewDialog key={fdReview.type} command={fdReview} onClose={() => setFdReview(null)} />}
       <PinModal />
     </div>
   );

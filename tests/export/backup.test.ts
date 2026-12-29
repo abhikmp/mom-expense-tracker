@@ -107,3 +107,13 @@ describe('downloadJsonBackup', () => {
     expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-backup-url');
   });
 });
+
+it('writes complete v2 collections for an unfunded scheme only', () => {
+  const params = { accounts: ACCOUNTS, transactions: [], categories: [], settings: DEFAULT_SETTINGS };
+  expect(buildBackupPayload({ ...params, deposits: [], payments: [] })).not.toHaveProperty('payments');
+  const scheme = { ...ACCOUNTS[0], startingBalancePaise: 0,
+    fd: { rateBps: 700, termMonths: 12, schedule: 'annual' as const, recipientId: null } };
+  const payload = buildBackupPayload({ ...params, accounts: [scheme] });
+  expect(payload).toMatchObject({ schemaVersion: 2, deposits: [], payments: [] });
+  expect(validateBackupPayload(payload).valid).toBe(true);
+});

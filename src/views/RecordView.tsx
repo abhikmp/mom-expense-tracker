@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Check } from '@phosphor-icons/react';
 import { Banners } from '../components/Banners';
+import { AccountTypeSelector, FdFundingForm } from '../components/FdFundingForm';
 import { TopBar } from '../components/TopBar';
 import { computeAccountBalancePaise } from '../domain/calculations';
 import { getTodayLocalISO } from '../domain/dates';
@@ -42,12 +43,13 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
     preselectedAccountId !== undefined ? preselectedAccountId : contextPreselectedAccountId;
 
   const activeAccounts = useMemo(
-    () => accounts.filter((a) => !a.archived && !a.deleted),
+    () => accounts.filter((a) => !a.fd && !a.archived && !a.deleted),
     [accounts]
   );
   const visibleCategories = useMemo(() => categories.filter((c) => !c.hidden), [categories]);
 
   const [type, setType] = useState<TransactionType>('expense');
+  const [fixed, setFixed] = useState(false);
   const [direction, setDirection] = useState<TransactionDirection>('outgoing');
   const [amount, setAmount] = useState('');
   const [error, setError] = useState('');
@@ -113,6 +115,7 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
 
   const handleTypeSelect = (nextType: TransactionType) => {
     setType(nextType);
+    setFixed(false);
     setError('');
     setAddingPaymentMode(false);
     setNewModeName('');
@@ -214,7 +217,7 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
 
       <div className="phone-scroll">
         <Banners />
-        {activeAccounts.length === 0 ? (
+        {activeAccounts.length === 0 && type === 'expense' ? (
           <section className="card">
             <div className="empty-box">
               <p style={{ margin: '0 0 10px', fontWeight: 600, color: 'var(--color-foreground)' }}>
@@ -233,7 +236,7 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
             </div>
           </section>
         ) : (
-          <form className="card form-stack" id="record-form" onSubmit={(e) => void handleSubmit(e)} noValidate>
+          <section className="card form-stack">
             <div>
               <span className="field-label">What kind of entry?</span>
               <div className="segmented-3" role="group" aria-label="Transaction Type">
@@ -262,9 +265,14 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
                   Transfer
                 </button>
               </div>
-              <p className="field-hint">{TYPE_MICROCOPY[type]}</p>
+              {!fixed && <p className="field-hint">{TYPE_MICROCOPY[type]}</p>}
             </div>
 
+            {type !== 'expense' && <AccountTypeSelector fixed={fixed} onChange={setFixed} />}
+            {fixed ? (
+              <FdFundingForm transfer={type === 'transfer'} onClose={() => setFixed(false)} />
+            ) : (
+            <form className="form-stack" id="record-form" onSubmit={(e) => void handleSubmit(e)} noValidate>
             {type === 'transfer' && (
               <div>
                 <span className="field-label">Transfer Direction</span>
@@ -499,12 +507,14 @@ export function RecordView({ preselectedAccountId }: RecordViewProps = {}) {
               type="submit"
               className="btn btn-primary"
               style={{ width: '100%', minHeight: '52px', fontSize: '16px' }}
-              disabled={submitting}
+              disabled={submitting || !resolvedAccountId}
             >
               <Check size={18} aria-hidden="true" />
               <span>{saveLabel}</span>
             </button>
-          </form>
+            </form>
+            )}
+          </section>
         )}
       </div>
     </>

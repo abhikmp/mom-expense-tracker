@@ -85,6 +85,16 @@ const TRANSACTIONS: Transaction[] = [
 ];
 
 describe('csvCell', () => {
+  it.each(['=1+1', '+1', '-1', '@name', '\ttext', '\rtext', '\ntext', '  =1', '\uFEFF+1', '＝1', '＋1', '－1', '＠name'])(
+    'exports %j as spreadsheet text', value => {
+      expect(csvCell(value)).toBe(`"'${value}"`);
+    }
+  );
+
+  it('escapes embedded delimiters and quotes after protecting the text', () => {
+    expect(csvCell('=SUM(1,2) & "x"')).toBe(`"'=SUM(1,2) & ""x"""`);
+  });
+
   it('escapes commas, quotes, CR, and LF according to RFC 4180', () => {
     expect(csvCell('plain')).toBe('plain');
     expect(csvCell(null)).toBe('');
@@ -97,6 +107,16 @@ describe('csvCell', () => {
 });
 
 describe('buildTransactionsCsv', () => {
+  it('protects account names, categories and notes while keeping amounts numeric', () => {
+    const accounts = [{ ...ACCOUNTS[0], name: '=1+1', startingBalancePaise: 0 }];
+    const categories = [{ ...CATEGORIES[0], name: '@Gifts' }];
+    const transactions = [{ ...TRANSACTIONS[0], note: '-45.50' }];
+    expect(buildTransactionsCsv(transactions, accounts, categories))
+      .toContain(`,"'=1+1","'@Gifts",GPay,45.50,-45.50,"'-45.50"`);
+    expect(buildBalancesCsv(accounts, transactions, '2026-11-26'))
+      .toContain(`"'=1+1",Active,0.00,-45.50,2026-11-26`);
+  });
+
   it('starts with UTF-8 BOM, uses CRLF, and has exact header', () => {
     const csv = buildTransactionsCsv(TRANSACTIONS, ACCOUNTS, CATEGORIES);
     expect(csv.startsWith('\uFEFF')).toBe(true);
@@ -248,6 +268,7 @@ describe('exportCsvFiles', () => {
       categories: CATEGORIES,
       scope: 'bank',
       bankName: 'SBI Savings',
+      bankId: 'acc-sbi',
       todayIso: '2026-11-26',
     });
     expect(bankRes).toEqual({
@@ -388,4 +409,27 @@ describe('exportCsvFiles', () => {
     expect(shareMock).not.toHaveBeenCalled();
     expect(clickSpy).toHaveBeenCalledTimes(2);
   });
+});
+
+it('keeps a filtered linked movement on one row and suppresses included manual credits', () => {
+  const funding: Transaction = { ...TRANSACTIONS[2], fd: { kind: 'funding', depositId: 'd', effects: [
+    { accountId: 'acc-old', deltaPaise: -10000 }, { accountId: 'fd', deltaPaise: 10000 },
+  ] } };
+  const included: Transaction = { ...TRANSACTIONS[1], fd: { kind: 'interest', depositId: 'd',
+    paymentId: 'p', effects: [] } };
+  const rows = buildTransactionsCsv([funding, included], ACCOUNTS, CATEGORIES).split('\r\n');
+  expect(rows).toHaveLength(3);
+  expect(buildTransactionsCsv([funding], ACCOUNTS, CATEGORIES, 'acc-old')).toContain('100.00,-100.00');
+  expect(rows[1]).toContain('FD funding,outgoing,Old ICICI,,GPay,100.00,0.00');
+  const accounts = [...ACCOUNTS, { ...ACCOUNTS[0], id: 'fd', name: 'Scheme' }];
+  expect(buildTransactionsCsv([funding], accounts, CATEGORIES, 'fd'))
+    .toContain('FD funding,incoming,Scheme,,GPay,100.00,100.00');
+  const withdrawal: Transaction = { ...funding, accountId: 'fd', fd: {
+    kind: 'withdrawal', depositId: 'd', effects: [
+      { accountId: 'fd', deltaPaise: -10500 }, { accountId: 'acc-sbi', deltaPaise: 10000 },
+    ],
+  } };
+  expect(buildTransactionsCsv([withdrawal], accounts, CATEGORIES, 'acc-sbi'))
+    .toContain('FD withdrawal,incoming,SBI Savings,,GPay,100.00,100.00');
+  expect(rows[2]).toContain('FD interest,incoming,SBI Savings,,Cash,250.00,0.00');
 });

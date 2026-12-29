@@ -10,7 +10,9 @@ import {
 } from 'react';
 import type { IDBPDatabase } from 'idb';
 import { computeAdjustedStartingBalancePaise } from '../domain/calculations';
-import { getCurrentMonthYM } from '../domain/dates';
+import { review } from '../domain/fdReview';
+import type { FdCommand, FdPayment, FdPreview, FdState } from '../domain/fdTypes';
+import { getCurrentMonthYM, getTodayLocalISO } from '../domain/dates';
 import { formatRupees } from '../domain/money';
 import {
   DEFAULT_SETTINGS,
@@ -33,6 +35,7 @@ import {
   verifySecret,
 } from '../security/crypto';
 import {
+  applyFdAtomic,
   clearAllDataAtomic,
   clearSecurityThrottle,
   createSecurityRecordIfAbsent,
@@ -41,6 +44,7 @@ import {
   deleteTransactionAtomic,
   loadAppState,
   loadSecurityRecord,
+  lockRevision,
   loadSecurityThrottle,
   markBackupOrExportCompleted,
   openAppDb,
@@ -61,6 +65,12 @@ import {
 
 export type NewTransactionInput = Omit<Transaction, 'id' | 'createdAt' | 'updatedAt'>;
 
+const STALE_CREDENTIALS = { ok: false, error: 'Lock settings changed. Please try again.' } as const;
+
+type AuthResult =
+  | { ok: true; record: SecurityRecord | null; generation: number }
+  | { ok: false; error: string };
+
 export type PinModalMode = 'unlock' | 'forgot-master' | 'reset-pin' | 'setup' | 'change' | 'disable';
 
 export interface ShowToastOptions {
@@ -73,11 +83,13 @@ export interface NavigateOptions {
   bankId?: string | null;
 }
 
-export interface AppContextValue {
+export interface AppContextValue extends FdState {
+  fdReview: FdCommand | null;
+  setFdReview(command: FdCommand | null): void;
+  previewFd(command: FdCommand): FdPreview;
+  commitFd(command: FdCommand, revision: string): Promise<void>;
   loading: boolean;
-  accounts: BankAccount[];
   categories: Category[];
-  transactions: Transaction[];
   settings: AppSettings;
   view: ViewId;
   selectedBankId: string | null;
@@ -91,6 +103,7 @@ export interface AppContextValue {
   storageError: string | null;
   backupDismissed: boolean;
   hasPin: boolean;
+  securityUnresolved: boolean;
   isUnlocked: boolean;
   isLocked: boolean;
   dataEpoch: string;
@@ -101,6 +114,7 @@ export interface AppContextValue {
   masterCooldownUntil: number;
   lastDeletedTx: Transaction | null;
   navigate: (view: ViewId, opts?: NavigateOptions) => void;
+  openFixedDeposit: (accountId: string) => void;
   openBankHistory: (bankId: string) => void;
   openRecordForBank: (bankId: string) => void;
   clearPreselectedAccount: () => void;
@@ -150,7 +164,7 @@ export interface AppContextValue {
   exportCsv: (
     scope: 'all' | 'filtered' | 'bank',
     txList: Transaction[],
-    bankName?: string
+    bankId?: string
   ) => Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }>;
   downloadBackup: () => Promise<void>;
   restoreBackup: (payload: BackupPayload) => Promise<void>;
@@ -164,12 +178,24 @@ const INITIAL_FILTERS: FilterState = {
   categoryId: 'all',
 };
 
+const STORAGE_REFRESH_ERROR = 'Could not refresh on-device data. Please reload to try again.';
 const STORAGE_OPEN_ERROR =
   'Could not open on-device storage. Please make sure browser storage is allowed and reload.';
 
+export function matchingPayments(state: FdState, tx: Transaction): FdPayment[] {
+  if (tx.fd || tx.type !== 'deposit' || tx.direction !== 'incoming') return [];
+  return state.payments.filter(payment => {
+    const deposit = state.deposits.find(d => d.id === payment.depositId);
+    return deposit && !deposit.reversedOn && !payment.manual && payment.status !== 'unpaid' &&
+      (payment.recipientId ?? deposit.accountId) === tx.accountId &&
+      (payment.actualPaise ?? payment.estimatedPaise) === tx.amountPaise &&
+      (payment.actualDate ?? payment.due) === tx.date;
+  });
+}
+
 const AppContext = createContext<AppContextValue | null>(null);
 
-function createId(prefix: string): string {
+export function createId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
   }
@@ -189,6 +215,8 @@ export function AppProvider({
   const [loading, setLoading] = useState(true);
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [deposits, setDeposits] = useState<FdState['deposits']>([]);
+  const [payments, setPayments] = useState<FdState['payments']>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
@@ -214,11 +242,17 @@ export function AppProvider({
   const [pinCooldownUntil, setPinCooldownUntil] = useState(0);
   const [failedMasterAttempts, setFailedMasterAttempts] = useState(0);
   const [masterCooldownUntil, setMasterCooldownUntil] = useState(0);
-  const [lastDeletedTx, setLastDeletedTx] = useState<Transaction | null>(null);
+  const [fdReview, setFdReview] = useState<FdCommand | null>(null);
+  const [lastDeletion, setLastDeletion] = useState<{
+    tx: Transaction;
+    undo?: Extract<FdCommand, { type: 'undo' }>;
+  } | null>(null);
+  const lastDeletedTx = lastDeletion?.tx ?? null;
   const [dataEpoch, setDataEpoch] = useState<string>('initial');
 
   const hasPin = securityRecord !== null;
-  const isLocked = hasPin && !isUnlocked;
+  const [securityUnresolved, setSecurityUnresolved] = useState(false);
+  const isLocked = securityUnresolved || (hasPin && !isUnlocked);
 
   const dbRef = useRef<IDBPDatabase<MomExpenseDbSchema> | null>(null);
   const dbReadyRef = useRef<Promise<IDBPDatabase<MomExpenseDbSchema>> | null>(null);
@@ -229,14 +263,36 @@ export function AppProvider({
   const undoInFlightRef = useRef(false);
   const securityRecordRef = useRef<SecurityRecord | null>(null);
   const isUnlockedRef = useRef(false);
+  const securityUnresolvedRef = useRef(false);
+  const sessionGeneration = useRef(0);
+  const syncSequence = useRef(0);
+  const lastSuccessfulSync = useRef(0);
+  const pendingDataRefresh = useRef(false);
+  const dataRefreshVersion = useRef(0);
+  const recoveryGrant = useRef<SecurityRecord | null>(null);
   const pendingUndoEpochRef = useRef(0);
   const viewRef = useRef<ViewId>(view);
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
 
   const updateUnlocked = useCallback((next: boolean) => {
+    sessionGeneration.current += 1;
+    recoveryGrant.current = null;
     isUnlockedRef.current = next;
     setIsUnlocked(next);
+    if (!next) {
+      setSaveBanner(null);
+      setStatusToast(null);
+    }
   }, []);
+
+  const blockUntilRefresh = useCallback(() => {
+    securityUnresolvedRef.current = true;
+    setSecurityUnresolved(true);
+    updateUnlocked(false);
+    setPinModalMode(null);
+    setLastDeletion(null);
+    setStorageError(STORAGE_REFRESH_ERROR);
+  }, [updateUnlocked]);
 
   const applyThrottleState = useCallback((throttle: SecurityThrottleRecord) => {
     setFailedPinAttempts(throttle.failedPinAttempts);
@@ -253,7 +309,7 @@ export function AppProvider({
   }, []);
 
   const checkIsLocked = useCallback(
-    () => securityRecordRef.current !== null && !isUnlockedRef.current,
+    () => securityUnresolvedRef.current || (securityRecordRef.current !== null && !isUnlockedRef.current),
     []
   );
 
@@ -273,27 +329,35 @@ export function AppProvider({
         throw new Error('AppProvider unmounted before DB initialization completed.');
       }
       dbRef.current = db;
-      const [loaded, loadedSecurity, loadedThrottle] = await Promise.all([
-        loadAppState(db),
+      const [loadedSecurity, loadedThrottle] = await Promise.all([
         loadSecurityRecord(db),
         loadSecurityThrottle(db),
       ]);
-      if (!cancelled) {
+      if (cancelled) return db;
+      securityRecordRef.current = loadedSecurity;
+      setSecurityRecord(loadedSecurity);
+      updateUnlocked(false);
+      setPinModalMode(null);
+      applyThrottleState(loadedThrottle);
+
+      const loaded = await loadAppState(db, getTodayLocalISO()).catch(() => null);
+      if (!cancelled && !loaded) {
+        setStorageError(STORAGE_REFRESH_ERROR);
+        setLoading(false);
+      }
+      if (!cancelled && loaded) {
         dataEpochRef.current = loaded.dataEpoch;
         setDataEpoch(loaded.dataEpoch);
         setAccounts(loaded.accounts);
         setCategories(loaded.categories);
         setTransactions(loaded.transactions);
+        setDeposits(loaded.deposits);
+        setPayments(loaded.payments);
         setSettings((prev) =>
           themeToggledDuringInitRef.current
             ? { ...loaded.settings, theme: prev.theme }
             : loaded.settings
         );
-        securityRecordRef.current = loadedSecurity;
-        setSecurityRecord(loadedSecurity);
-        updateUnlocked(false);
-        setPinModalMode(null);
-        applyThrottleState(loadedThrottle);
         setStorageError(null);
         setLoading(false);
       }
@@ -306,6 +370,7 @@ export function AppProvider({
         dbReadyRef.current = null;
       }
       if (!cancelled) {
+        blockUntilRefresh();
         setStorageError(STORAGE_OPEN_ERROR);
         setStatusToastTone('error');
         setStatusToastDurationMs(null);
@@ -322,7 +387,7 @@ export function AppProvider({
         dbRef.current = null;
       }
     };
-  }, [dbName]);
+  }, [dbName, blockUntilRefresh]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
@@ -347,7 +412,7 @@ export function AppProvider({
       setStatusToast(null);
       setStatusToastTone('success');
       setStatusToastDurationMs(null);
-      setLastDeletedTx(null);
+      setLastDeletion(null);
     }, statusToastDurationMs);
     return () => window.clearTimeout(timer);
   }, [statusToast, statusToastDurationMs, statusToastSeq]);
@@ -373,10 +438,14 @@ export function AppProvider({
     if (targetView !== 'record') {
       setPreselectedAccountId(null);
     }
-    if (targetView === 'record') {
+    if (targetView === 'record' || checkIsLocked()) {
       setSaveBanner(null);
     }
-  }, []);
+  }, [checkIsLocked]);
+
+  const openFixedDeposit = useCallback((accountId: string) => {
+    navigate('fd', { bankId: accountId });
+  }, [navigate]);
 
   const openBankHistory = useCallback((bankId: string) => {
     setSelectedBankId(bankId);
@@ -418,7 +487,7 @@ export function AppProvider({
             : null;
       if (!resolvedOptions.isDeleteUndo) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
       }
       setStatusToastSeq((n) => n + 1);
       setStatusToastDurationMs(durationMs);
@@ -428,12 +497,16 @@ export function AppProvider({
     []
   );
 
+  const showAccountToast = useCallback((message: string) => {
+    if (!checkIsLocked()) showToast(message);
+  }, [checkIsLocked, showToast]);
+
   const dismissToast = useCallback(() => {
     pendingUndoEpochRef.current += 1;
     setStatusToast(null);
     setStatusToastTone('success');
     setStatusToastDurationMs(null);
-    setLastDeletedTx(null);
+    setLastDeletion(null);
   }, []);
 
   const dismissBackupReminder = useCallback(() => {
@@ -445,6 +518,7 @@ export function AppProvider({
   }, []);
 
   const closePinModal = useCallback(() => {
+    recoveryGrant.current = null;
     setPinModalMode(null);
   }, []);
 
@@ -453,9 +527,9 @@ export function AppProvider({
       pendingUndoEpochRef.current += 1;
       updateUnlocked(false);
       setPinModalMode(null);
-      setLastDeletedTx(null);
+      setLastDeletion(null);
       backgroundedAtRef.current = null;
-      if (view === 'bank-tx' || view === 'all') {
+      if (view === 'fd' || view === 'bank-tx' || view === 'all') {
         setView('home');
         setSelectedBankId(null);
       }
@@ -469,8 +543,9 @@ export function AppProvider({
   );
 
   const applyCrossTabDataSync = useCallback((loaded: AppDbState) => {
+    dataRefreshVersion.current += 1;
     pendingUndoEpochRef.current += 1;
-    setLastDeletedTx(null);
+    setLastDeletion(null);
     setStatusToast(null);
     setStatusToastTone('success');
     setStatusToastDurationMs(null);
@@ -480,6 +555,8 @@ export function AppProvider({
     setAccounts(loaded.accounts);
     setCategories(loaded.categories);
     setTransactions(loaded.transactions);
+    setDeposits(loaded.deposits);
+    setPayments(loaded.payments);
     setSettings(loaded.settings);
     setBackupDismissed(false);
     setSelectedBankId(null);
@@ -491,15 +568,20 @@ export function AppProvider({
     setView('home');
   }, []);
 
-  const applyDataRefresh = useCallback((loaded: AppDbState) => {
-    pendingUndoEpochRef.current += 1;
-    setLastDeletedTx(null);
+  const applyDataRefresh = useCallback((loaded: AppDbState, invalidateUndo = true) => {
+    dataRefreshVersion.current += 1;
+    if (invalidateUndo) {
+      pendingUndoEpochRef.current += 1;
+      setLastDeletion(null);
+    }
     themeToggledDuringInitRef.current = false;
     dataEpochRef.current = loaded.dataEpoch;
     setDataEpoch(loaded.dataEpoch);
     setAccounts(loaded.accounts);
     setCategories(loaded.categories);
     setTransactions(loaded.transactions);
+    setDeposits(loaded.deposits);
+    setPayments(loaded.payments);
     setSettings(loaded.settings);
   }, []);
 
@@ -519,102 +601,126 @@ export function AppProvider({
     }
   }, []);
 
-  const syncSecurityFromDb = useCallback(
-    async (forceDataReload: boolean = false): Promise<SecurityRecord | null> => {
-      const db = await getDb();
-      const [latest, latestThrottle, latestEpoch] = await Promise.all([
-        loadSecurityRecord(db),
-        loadSecurityThrottle(db),
-        loadDataEpoch(db),
-      ]);
-      const current = securityRecordRef.current;
-      const epochChanged = latestEpoch !== dataEpochRef.current;
+  const observeSecurityRecord = useCallback((latest: SecurityRecord | null) => {
+    if (lockRevision(latest) === lockRevision(securityRecordRef.current)) return;
+    securityRecordRef.current = latest;
+    setSecurityRecord(latest);
+    updateUnlocked(false);
+    backgroundedAtRef.current = null;
+    if (!latest) {
+      setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
+      return;
+    }
+    pendingUndoEpochRef.current += 1;
+    setLastDeletion(null);
+    setPinModalMode((prev) =>
+      prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
+        ? null
+        : prev
+    );
+    if (viewRef.current === 'fd' || viewRef.current === 'bank-tx' || viewRef.current === 'all') {
+      setView('home');
+      setSelectedBankId(null);
+    }
+  }, [updateUnlocked]);
 
-      if (epochChanged || forceDataReload) {
-        const loaded = await loadAppState(db);
-        if (epochChanged) {
-          applyCrossTabDataSync(loaded);
-        } else {
-          applyDataRefresh(loaded);
+  const syncSecurityFromDb = useCallback(
+    async (forceDataReload: boolean = false, resume = false): Promise<SecurityRecord | null> => {
+      const sequence = ++syncSequence.current;
+      // A security-only notification can supersede a pending focus or data refresh.
+      if (forceDataReload || resume) pendingDataRefresh.current = true;
+      const db = await getDb();
+      while (sequence > lastSuccessfulSync.current) {
+        const generation = sessionGeneration.current;
+        const snapshot = await Promise.all([
+          loadSecurityRecord(db),
+          loadSecurityThrottle(db),
+          loadDataEpoch(db),
+        ]).catch(() => null);
+        if (sequence < lastSuccessfulSync.current) return null;
+        if (!snapshot) {
+          if (generation === sessionGeneration.current) blockUntilRefresh();
+          return null;
         }
-        if (!latest) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          updateUnlocked(false);
-          backgroundedAtRef.current = null;
-          setPinModalMode(null);
-        } else {
-          securityRecordRef.current = latest;
-          setSecurityRecord(latest);
-          if (!current || current.updatedAt !== latest.updatedAt) {
-            updateUnlocked(false);
-            backgroundedAtRef.current = null;
-            setPinModalMode(null);
-          }
-        }
+        const [latest, latestThrottle, latestEpoch] = snapshot;
+        // A delayed response may predate a local credential change or a newer tab sync.
+        if (generation !== sessionGeneration.current) continue;
+        const current = securityRecordRef.current;
+        const epochChanged = latestEpoch !== dataEpochRef.current;
+
+        // Enforce a new lock before catch-up can fail. Keep an old lock until reset data loads.
+        if (latest) observeSecurityRecord(latest);
         applyThrottleState(latestThrottle);
+        if (epochChanged || pendingDataRefresh.current || securityUnresolvedRef.current) {
+          const refreshVersion = dataRefreshVersion.current;
+          const refreshGeneration = sessionGeneration.current;
+          const loaded = await loadAppState(db, getTodayLocalISO()).catch(() => null);
+          if (sequence < lastSuccessfulSync.current) return null;
+          if (!loaded) {
+            if (refreshGeneration === sessionGeneration.current && refreshVersion === dataRefreshVersion.current) {
+              blockUntilRefresh();
+            }
+            return null;
+          }
+          if (refreshVersion !== dataRefreshVersion.current ||
+              refreshGeneration !== sessionGeneration.current || loaded.dataEpoch !== latestEpoch) {
+            continue;
+          }
+          if (loaded.dataEpoch !== dataEpochRef.current) {
+            applyCrossTabDataSync(loaded);
+          } else {
+            applyDataRefresh(loaded, forceDataReload || lockRevision(current) !== lockRevision(latest));
+          }
+          pendingDataRefresh.current = false;
+          securityUnresolvedRef.current = false;
+          setSecurityUnresolved(false);
+          setStorageError(null);
+          if (!latest && (epochChanged || forceDataReload)) setPinModalMode(null);
+        }
+        if (!latest) observeSecurityRecord(null);
+        lastSuccessfulSync.current = sequence;
         return latest;
       }
-
-      if (!latest) {
-        if (current !== null) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          updateUnlocked(false);
-          backgroundedAtRef.current = null;
-          setPinModalMode((prev) => (prev && prev !== 'setup' ? null : prev));
-        }
-        applyThrottleState(latestThrottle);
-        return null;
-      }
-
-      if (!current || current.updatedAt !== latest.updatedAt) {
-        pendingUndoEpochRef.current += 1;
-        securityRecordRef.current = latest;
-        setSecurityRecord(latest);
-        updateUnlocked(false);
-        backgroundedAtRef.current = null;
-        setLastDeletedTx(null);
-        setPinModalMode((prev) =>
-          prev === 'setup' || prev === 'change' || prev === 'disable' || prev === 'reset-pin'
-            ? null
-            : prev
-        );
-        if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
-          setView('home');
-          setSelectedBankId(null);
-        }
-      }
-
-      applyThrottleState(latestThrottle);
-      return latest;
+      return null;
     },
-    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, updateUnlocked]
+    [applyCrossTabDataSync, applyDataRefresh, applyThrottleState, getDb, observeSecurityRecord, blockUntilRefresh]
   );
 
   useEffect(() => {
+    const sync = (reload: boolean) => {
+      void syncSecurityFromDb(false, reload).catch(blockUntilRefresh);
+    };
     const channelName = `mom-expense-security-${dbName ?? 'default'}`;
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel(channelName);
       broadcastChannelRef.current = channel;
-      channel.onmessage = () => {
-        void syncSecurityFromDb().catch(() => {});
+      channel.onmessage = event => {
+        sync(event.data?.type === 'fd-changed');
       };
     }
 
+    let midnight: number;
     const handleFocus = () => {
-      void syncSecurityFromDb().catch(() => {});
+      sync(true);
+      scheduleMidnight();
     };
+    function scheduleMidnight() {
+      window.clearTimeout(midnight);
+      const next = new Date();
+      const now = next.getTime();
+      next.setHours(24, 0, 0, 0);
+      midnight = window.setTimeout(handleFocus, next.getTime() - now);
+    }
+    scheduleMidnight();
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void syncSecurityFromDb().catch(() => {});
-      }
+      if (document.visibilityState === 'visible') handleFocus();
     };
 
     window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.clearTimeout(midnight);
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
       if (channel) {
@@ -624,7 +730,7 @@ export function AppProvider({
         }
       }
     };
-  }, [dbName, syncSecurityFromDb]);
+  }, [dbName, syncSecurityFromDb, blockUntilRefresh]);
 
   useEffect(() => {
     const trackHidden = () => {
@@ -692,12 +798,13 @@ export function AppProvider({
       onError?: () => void
     ): Promise<T> => {
       try {
+        if (securityUnresolvedRef.current) throw new Error('Unlock after refreshing app data.');
         return await action();
       } catch (error) {
         onError?.();
         if (error instanceof StaleDataError) {
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           await syncSecurityFromDb(true).catch(() => {});
           showToast('App data was reset or updated in another tab. Refreshing.', 'error');
           throw error;
@@ -708,6 +815,37 @@ export function AppProvider({
     },
     [showToast, syncSecurityFromDb]
   );
+
+  const previewFd = useCallback((command: FdCommand) => {
+    if (loading || checkIsLocked()) throw new Error('Unlock to review FD changes.');
+    return review({ accounts, transactions, deposits, payments }, command, getTodayLocalISO());
+  }, [accounts, transactions, deposits, payments, loading, checkIsLocked]);
+
+  const commitFd = useCallback((command: FdCommand, revision: string) =>
+    runWithErrorToast('Could not save FD changes.', async () => {
+      const db = await getDb();
+      if (loading || checkIsLocked()) throw new Error('Unlock to save FD changes.');
+      const next = await applyFdAtomic(db, command, getTodayLocalISO(), dataEpoch, revision,
+        lockRevision(securityRecordRef.current));
+      applyDataRefresh(next);
+      if (command.type === 'delete' && !checkIsLocked()) {
+        const funding = transactions.find(tx => tx.fd?.depositId === command.depositId && tx.fd.kind === 'funding')!;
+        setLastDeletion({
+          tx: funding,
+          undo: { type: 'undo', depositId: command.depositId,
+            beforeDelete: { accounts, transactions, deposits, payments } },
+        });
+        showToast('Deposit deleted and balances updated.', 'error', { durationMs: 4000, isDeleteUndo: true });
+      } else if (command.type === 'fund') showToast('Fixed deposit saved.');
+      else if (command.type !== 'catchUp' && !checkIsLocked()) {
+        setSaveBanner(null);
+        showToast(command.type === 'undo' ? 'Deposit restored.' : 'FD changes saved.');
+      }
+      try {
+        broadcastChannelRef.current?.postMessage({ type: 'fd-changed' });
+      } catch { /* Channel closed during teardown. */ }
+    }), [accounts, transactions, deposits, payments, applyDataRefresh, checkIsLocked, dataEpoch,
+      getDb, loading, runWithErrorToast, showToast]);
 
   const toggleTheme = useCallback(async () => {
     themeToggledDuringInitRef.current = true;
@@ -765,16 +903,23 @@ export function AppProvider({
               : record.type === 'deposit'
                 ? `Deposit (${record.mode})`
                 : `Transfer (${record.mode})`;
-          setSaveBannerSeq((n) => n + 1);
-          setSaveBanner(`Saved ${label} (${formatRupees(record.amountPaise)}) to ${accName}.`);
+          const startedLocked = hasPin && !isUnlocked;
+          const locked = checkIsLocked();
+          // A save started while unlocked may finish after a manual or cross-tab lock.
+          if (!locked || (startedLocked && viewRef.current === 'record')) {
+            setSaveBannerSeq((n) => n + 1);
+            setSaveBanner(`Saved ${label} (${formatRupees(record.amountPaise)}) to ${accName}.`);
+          }
           setPreselectedAccountId(null);
-          if (!(hasPin && !isUnlocked)) {
+          if (!startedLocked && !locked) {
             setView('home');
+            const [match] = matchingPayments({ accounts, deposits, payments, transactions }, record);
+            if (match) setFdReview({ type: 'link', paymentId: match.id, transactionId: record.id });
           }
           return record;
         }
       ),
-    [accounts, categories, getDb, hasPin, isUnlocked, runWithErrorToast]
+    [accounts, categories, deposits, payments, transactions, checkIsLocked, getDb, hasPin, isUnlocked, runWithErrorToast]
   );
 
   const updateTransaction = useCallback(
@@ -791,8 +936,12 @@ export function AppProvider({
         setTransactions((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
         setSettings(nextSettings);
         showToast('Updated entry and recalculated bank balances.');
+        if (!checkIsLocked()) {
+          const [match] = matchingPayments({ accounts, deposits, payments, transactions }, updated);
+          if (match) setFdReview({ type: 'link', paymentId: match.id, transactionId: updated.id });
+        }
       }),
-    [getDb, runWithErrorToast, showToast]
+    [accounts, deposits, payments, transactions, checkIsLocked, getDb, runWithErrorToast, showToast]
   );
 
   const deleteTransaction = useCallback(
@@ -805,11 +954,11 @@ export function AppProvider({
         setSettings(nextSettings);
         if (checkIsLocked()) {
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           return;
         }
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(targetTx);
+        setLastDeletion(targetTx && { tx: targetTx });
         showToast('Transaction deleted and balances updated.', 'error', {
           durationMs: 4000,
           isDeleteUndo: true,
@@ -825,6 +974,12 @@ export function AppProvider({
     undoInFlightRef.current = true;
     try {
       const db = await getDb();
+      if (lastDeletion?.undo) {
+        if (pendingUndoEpochRef.current !== attemptEpoch || checkIsLocked()) return;
+        const command = lastDeletion.undo;
+        await commitFd(command, previewFd(command).revision);
+        return;
+      }
       const nextSettings = await restoreDeletedTransactionAtomic(
         db,
         txToRestore,
@@ -836,21 +991,25 @@ export function AppProvider({
       setSettings(nextSettings);
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         showToast('Transaction restored and balances updated.', 'success');
       } else {
-        setLastDeletedTx(null);
+        setLastDeletion(null);
       }
     } catch (error) {
+      if (lastDeletion?.undo) {
+        setLastDeletion(null);
+        return;
+      }
       if (error instanceof StaleDataError) {
         pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        setLastDeletion(null);
         await syncSecurityFromDb(true).catch(() => {});
         showToast('App data was reset or updated in another tab. Refreshing.', 'error');
         return;
       }
       if (attemptEpoch === pendingUndoEpochRef.current && !checkIsLocked()) {
-        setLastDeletedTx(txToRestore);
+        setLastDeletion({ tx: txToRestore });
         showToast('Could not restore this entry. Please try again.', 'error', {
           isDeleteUndo: true,
         });
@@ -858,205 +1017,147 @@ export function AppProvider({
     } finally {
       undoInFlightRef.current = false;
     }
-  }, [checkIsLocked, getDb, lastDeletedTx, showToast, syncSecurityFromDb]);
+  }, [checkIsLocked, getDb, lastDeletion, lastDeletedTx, commitFd, previewFd, showToast, syncSecurityFromDb]);
 
-  const verifyCurrentPin = useCallback(
-    async (
-      pin: string,
-      wrongPinMessage: string
-    ): Promise<
-      { ok: true; record: SecurityRecord; hasThrottle: boolean } | { ok: false; error: string }
-    > => {
-      if (pinCooldownUntil > Date.now()) {
-        const remainingSec = Math.ceil((pinCooldownUntil - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Too many wrong PINs. Wait ${remainingSec} seconds and try again.`,
-        };
-      }
-      const check = validatePin(pin);
-      if (!check.valid) {
-        return { ok: false, error: check.error };
-      }
-      try {
-        const db = await getDb();
-        const [latestRecord, latestThrottle] = await Promise.all([
-          loadSecurityRecord(db),
-          loadSecurityThrottle(db),
-        ]);
-        if (latestRecord?.updatedAt !== securityRecordRef.current?.updatedAt) {
-          securityRecordRef.current = latestRecord;
-          setSecurityRecord(latestRecord);
-        }
-        applyThrottleState(latestThrottle);
-        if (!latestRecord) {
-          return { ok: false, error: 'PIN lock is not set up.' };
-        }
-        if (latestThrottle.pinCooldownUntil > Date.now()) {
-          const remainingSec = Math.ceil((latestThrottle.pinCooldownUntil - Date.now()) / 1000);
-          return {
-            ok: false,
-            error: `Too many wrong PINs. Wait ${remainingSec} seconds and try again.`,
-          };
-        }
-        const matched = await verifySecret(pin, latestRecord.pinHash);
-        if (!matched) {
-          const updatedThrottle = await recordFailedAttemptAtomic(db, 'pin');
-          applyThrottleState(updatedThrottle);
-          postSecurityChanged();
-          if (updatedThrottle.failedPinAttempts >= 5) {
-            return {
-              ok: false,
-              error: 'Too many wrong PINs. Please wait 30 seconds or use your Master Password.',
-            };
-          }
-          return { ok: false, error: wrongPinMessage };
-        }
-        const hasThrottle =
-          latestThrottle.failedPinAttempts > 0 ||
-          latestThrottle.pinCooldownUntil > 0 ||
-          latestThrottle.failedMasterAttempts > 0 ||
-          latestThrottle.masterCooldownUntil > 0;
-        return { ok: true, record: latestRecord, hasThrottle };
-      } catch {
-        return { ok: false, error: 'Could not verify credentials. Please try again.' };
-      }
-    },
-    [applyThrottleState, getDb, pinCooldownUntil, postSecurityChanged]
-  );
+  const rejectStaleCredentials = useCallback(async () => {
+    updateUnlocked(false);
+    setPinModalMode(null);
+    await syncSecurityFromDb().catch(blockUntilRefresh);
+    return STALE_CREDENTIALS;
+  }, [syncSecurityFromDb, updateUnlocked, blockUntilRefresh]);
 
-  const verifyPinAndUnlock = useCallback(
-    async (pin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(pin, 'Incorrect PIN. Please try again.');
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
+  const verifyCredentials = useCallback(async (
+    target: 'pin' | 'master',
+    secret: string,
+    wrongMessage: string,
+    purpose: 'unlock' | 'write' | 'clear'
+  ): Promise<AuthResult> => {
+    const generation = sessionGeneration.current;
+    if (securityUnresolvedRef.current) return rejectStaleCredentials();
+    const cooldown = target === 'pin' ? pinCooldownUntil : masterCooldownUntil;
+    const cooldownError = (until: number) => {
+      const seconds = Math.ceil((until - Date.now()) / 1000);
+      const attempts = target === 'pin' ? 'wrong PINs' : 'wrong attempts';
+      return { ok: false, error: `Too many ${attempts}. Wait ${seconds} seconds and try again.` } as const;
+    };
+    if (cooldown > Date.now()) return cooldownError(cooldown);
+    if (target === 'pin') {
+      const check = validatePin(secret);
+      if (!check.valid) return { ok: false, error: check.error };
+    }
+    try {
+      const db = await getDb();
+      const snapshot = await Promise.all([loadSecurityRecord(db), loadSecurityThrottle(db)]).catch(() => null);
+      if (!snapshot) {
+        if (generation === sessionGeneration.current) blockUntilRefresh();
+        return STALE_CREDENTIALS;
       }
-      if (auth.hasThrottle) {
+      const [record, throttle] = snapshot;
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!record && securityRecordRef.current) return rejectStaleCredentials();
+      observeSecurityRecord(record);
+      applyThrottleState(throttle);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!record) {
+        return purpose === 'clear'
+          ? { ok: true, record: null, generation }
+          : { ok: false, error: 'PIN lock is not set up.' };
+      }
+      const until = target === 'pin' ? throttle.pinCooldownUntil : throttle.masterCooldownUntil;
+      if (until > Date.now()) return cooldownError(until);
+      if (!secret) return { ok: false, error: 'Please enter your Master Password.' };
+      const matched = await verifySecret(secret, target === 'pin' ? record.pinHash : record.masterPasswordHash);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (!matched) {
+        const updated = await recordFailedAttemptAtomic(db, target, undefined, undefined, undefined, lockRevision(record));
+        applyThrottleState(updated);
+        postSecurityChanged();
+        if (target === 'pin' && updated.failedPinAttempts >= 5) {
+          return { ok: false, error: 'Too many wrong PINs. Please wait 30 seconds or use your Master Password.' };
+        }
+        if (target === 'master' && updated.failedMasterAttempts >= 5) {
+          return { ok: false, error: 'Too many wrong attempts. Please wait 30 seconds and try again.' };
+        }
+        return { ok: false, error: wrongMessage };
+      }
+      if (purpose === 'unlock' && (throttle.failedPinAttempts || throttle.pinCooldownUntil ||
+          throttle.failedMasterAttempts || throttle.masterCooldownUntil)) {
         try {
-          const db = await getDb();
-          await clearSecurityThrottle(db, 'all');
+          await clearSecurityThrottle(db, 'all', lockRevision(record));
           postSecurityChanged();
-        } catch {
-          // Best-effort throttle clear after verified unlock
+        } catch (error) {
+          // Throttle cleanup is best-effort. A changed lock always invalidates the result.
+          if (error instanceof StaleDataError) return rejectStaleCredentials();
         }
       }
-      resetThrottleState();
-      backgroundedAtRef.current =
-        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-      updateUnlocked(true);
+      const latest = await loadSecurityRecord(db).catch(() => undefined);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      if (latest === undefined) {
+        blockUntilRefresh();
+        return STALE_CREDENTIALS;
+      }
+      if (lockRevision(latest) !== lockRevision(record)) return rejectStaleCredentials();
+      return { ok: true, record, generation };
+    } catch (error) {
+      if (error instanceof StaleDataError) return rejectStaleCredentials();
+      return { ok: false, error: 'Could not verify credentials. Please try again.' };
+    }
+  }, [applyThrottleState, getDb, masterCooldownUntil, observeSecurityRecord, pinCooldownUntil,
+      postSecurityChanged, rejectStaleCredentials, blockUntilRefresh]);
+
+  const unlockAfterVerification = useCallback((auth: AuthResult, recovery: boolean) => {
+    if (!auth.ok) return auth;
+    if (!auth.record || auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+    resetThrottleState();
+    backgroundedAtRef.current =
+      document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+    updateUnlocked(true);
+    if (recovery) recoveryGrant.current = auth.record;
+    setPinModalMode(recovery ? 'reset-pin' : null);
+    return { ok: true } as const;
+  }, [resetThrottleState, updateUnlocked]);
+
+  const verifyPinAndUnlock = useCallback(async (pin: string) => {
+    const auth = await verifyCredentials('pin', pin, 'Incorrect PIN. Please try again.', 'unlock');
+    return unlockAfterVerification(auth, false);
+  }, [unlockAfterVerification, verifyCredentials]);
+
+  const verifyMasterAndProceed = useCallback(async (masterPassword: string) => {
+    const auth = await verifyCredentials('master', masterPassword, 'Incorrect Master Password. Please try again.', 'unlock');
+    return unlockAfterVerification(auth, true);
+  }, [unlockAfterVerification, verifyCredentials]);
+
+  // A write can commit before another tab changes the lock or this tab relocks.
+  const confirmLockWrite = useCallback(async (
+    db: IDBPDatabase<MomExpenseDbSchema>,
+    expected: SecurityRecord | null,
+    generation: number
+  ) => {
+    postSecurityChanged();
+    try {
+      const latest = await loadSecurityRecord(db);
+      if (generation === sessionGeneration.current && lockRevision(latest) === lockRevision(expected)) {
+        return true;
+      }
+      if (latest) observeSecurityRecord(latest);
+    } catch {
+      // Keep a committed setup locked even if the confirmation read fails.
+      if (expected && !securityRecordRef.current) observeSecurityRecord(expected);
+      updateUnlocked(false);
       setPinModalMode(null);
-      return { ok: true };
-    },
-    [getDb, postSecurityChanged, resetThrottleState, updateUnlocked, verifyCurrentPin]
-  );
-
-  const verifyCurrentMaster = useCallback(
-    async (
-      masterPassword: string,
-      allowMissingRecord: boolean
-    ): Promise<
-      | { ok: true; record: SecurityRecord | null; hasThrottle: boolean }
-      | { ok: false; error: string }
-    > => {
-      if (masterCooldownUntil > Date.now()) {
-        const remainingSec = Math.ceil((masterCooldownUntil - Date.now()) / 1000);
-        return {
-          ok: false,
-          error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
-        };
-      }
-      try {
-        const db = await getDb();
-        const [latestRecord, latestThrottle] = await Promise.all([
-          loadSecurityRecord(db),
-          loadSecurityThrottle(db),
-        ]);
-        if (latestRecord?.updatedAt !== securityRecordRef.current?.updatedAt) {
-          securityRecordRef.current = latestRecord;
-          setSecurityRecord(latestRecord);
-        }
-        applyThrottleState(latestThrottle);
-        if (!latestRecord) {
-          return allowMissingRecord
-            ? { ok: true, record: null, hasThrottle: false }
-            : { ok: false, error: 'PIN lock is not set up.' };
-        }
-        if (latestThrottle.masterCooldownUntil > Date.now()) {
-          const remainingSec = Math.ceil((latestThrottle.masterCooldownUntil - Date.now()) / 1000);
-          return {
-            ok: false,
-            error: `Too many wrong attempts. Wait ${remainingSec} seconds and try again.`,
-          };
-        }
-        if (!masterPassword) {
-          return { ok: false, error: 'Please enter your Master Password.' };
-        }
-        const matched = await verifySecret(masterPassword, latestRecord.masterPasswordHash);
-        if (!matched) {
-          const updatedThrottle = await recordFailedAttemptAtomic(db, 'master');
-          applyThrottleState(updatedThrottle);
-          postSecurityChanged();
-          if (updatedThrottle.failedMasterAttempts >= 5) {
-            return {
-              ok: false,
-              error: 'Too many wrong attempts. Please wait 30 seconds and try again.',
-            };
-          }
-          return { ok: false, error: 'Incorrect Master Password. Please try again.' };
-        }
-        const hasThrottle =
-          latestThrottle.failedPinAttempts > 0 ||
-          latestThrottle.pinCooldownUntil > 0 ||
-          latestThrottle.failedMasterAttempts > 0 ||
-          latestThrottle.masterCooldownUntil > 0;
-        return { ok: true, record: latestRecord, hasThrottle };
-      } catch {
-        return { ok: false, error: 'Could not verify credentials. Please try again.' };
-      }
-    },
-    [applyThrottleState, getDb, masterCooldownUntil, postSecurityChanged]
-  );
-
-  const verifyMasterAndProceed = useCallback(
-    async (masterPassword: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      if (!masterPassword && masterCooldownUntil <= Date.now()) {
-        return { ok: false, error: 'Please enter your Master Password.' };
-      }
-      const auth = await verifyCurrentMaster(masterPassword, false);
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
-      }
-      if (auth.hasThrottle) {
-        try {
-          const db = await getDb();
-          await clearSecurityThrottle(db, 'all');
-          postSecurityChanged();
-        } catch {
-          // Best-effort throttle clear after verified recovery
-        }
-      }
-      resetThrottleState();
-      backgroundedAtRef.current =
-        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-      updateUnlocked(true);
-      setPinModalMode('reset-pin');
-      return { ok: true };
-    },
-    [
-      getDb,
-      masterCooldownUntil,
-      postSecurityChanged,
-      resetThrottleState,
-      updateUnlocked,
-      verifyCurrentMaster,
-    ]
-  );
+      return false;
+    }
+    await rejectStaleCredentials();
+    return false;
+  }, [observeSecurityRecord, postSecurityChanged, rejectStaleCredentials, updateUnlocked]);
 
   const setupPin = useCallback(
     async (
       pin: string,
       masterPassword: string
     ): Promise<{ ok: true } | { ok: false; error: string }> => {
+      const generation = sessionGeneration.current;
+      if (securityUnresolvedRef.current) return rejectStaleCredentials();
       const pinCheck = validatePin(pin);
       if (!pinCheck.valid) {
         return { ok: false, error: pinCheck.error };
@@ -1072,13 +1173,16 @@ export function AppProvider({
         ]);
         const record: SecurityRecord = {
           key: 'lock',
+          revision: createId('lock'),
           pinHash,
           masterPasswordHash,
           updatedAt: new Date().toISOString(),
         };
         const db = await getDb();
+        if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
         const created = await createSecurityRecordIfAbsent(db, record);
         if (!created.created) {
+          if (generation !== sessionGeneration.current) return rejectStaleCredentials();
           securityRecordRef.current = created.existing;
           setSecurityRecord(created.existing);
           updateUnlocked(false);
@@ -1090,6 +1194,7 @@ export function AppProvider({
             error: 'PIN lock is already enabled. Please unlock with your existing PIN.',
           };
         }
+        if (!await confirmLockWrite(db, record, generation)) return STALE_CREDENTIALS;
         securityRecordRef.current = record;
         setSecurityRecord(record);
         backgroundedAtRef.current =
@@ -1097,116 +1202,88 @@ export function AppProvider({
         updateUnlocked(true);
         resetThrottleState();
         setPinModalMode(null);
-        postSecurityChanged();
         showToast('PIN lock enabled.', 'success');
         return { ok: true };
       } catch {
         return { ok: false, error: 'Could not save PIN lock settings. Please try again.' };
       }
     },
-    [applyThrottleState, getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked]
+    [applyThrottleState, confirmLockWrite, getDb, resetThrottleState, showToast, updateUnlocked, rejectStaleCredentials]
   );
 
-  const resetPinAfterMaster = useCallback(
-    async (newPin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const pinCheck = validatePin(newPin);
-      if (!pinCheck.valid) {
-        return { ok: false, error: pinCheck.error };
-      }
-      try {
-        const db = await getDb();
-        const latestRecord = await loadSecurityRecord(db);
-        if (!latestRecord) {
-          securityRecordRef.current = null;
-          setSecurityRecord(null);
-          return { ok: false, error: 'PIN lock is not set up.' };
-        }
-        const pinHash = await hashSecret(newPin);
-        const updated: SecurityRecord = {
-          ...latestRecord,
-          pinHash,
-          updatedAt: new Date().toISOString(),
-        };
-        await saveSecurityRecord(db, updated);
-        securityRecordRef.current = updated;
-        setSecurityRecord(updated);
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        resetThrottleState();
-        setPinModalMode(null);
-        postSecurityChanged();
-        showToast('PIN updated and app unlocked.', 'success');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Could not update PIN. Please try again.' };
-      }
-    },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked]
-  );
+  const saveNewPin = useCallback(async (
+    record: SecurityRecord,
+    generation: number,
+    newPin: string,
+    message: string
+  ) => {
+    const check = validatePin(newPin);
+    if (!check.valid) return { ok: false, error: check.error } as const;
+    try {
+      const db = await getDb();
+      const pinHash = await hashSecret(newPin);
+      if (generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+      const updated = {
+        ...record,
+        pinHash,
+        updatedAt: new Date().toISOString(),
+        revision: createId('lock'),
+      };
+      await saveSecurityRecord(db, updated, lockRevision(record));
+      if (!await confirmLockWrite(db, updated, generation)) return STALE_CREDENTIALS;
+      securityRecordRef.current = updated;
+      setSecurityRecord(updated);
+      backgroundedAtRef.current =
+        document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
+      updateUnlocked(true);
+      resetThrottleState();
+      setPinModalMode(null);
+      showToast(message, 'success');
+      return { ok: true } as const;
+    } catch (error) {
+      if (error instanceof StaleDataError) return rejectStaleCredentials();
+      return { ok: false, error: 'Could not update PIN. Please try again.' } as const;
+    }
+  }, [confirmLockWrite, getDb, rejectStaleCredentials, resetThrottleState, showToast, updateUnlocked]);
 
-  const changePin = useCallback(
-    async (
-      currentPin: string,
-      newPin: string
-    ): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(currentPin, 'Current PIN is incorrect.');
-      if (!auth.ok) {
-        return { ok: false, error: auth.error };
-      }
-      const newCheck = validatePin(newPin);
-      if (!newCheck.valid) {
-        return { ok: false, error: newCheck.error };
-      }
-      try {
-        const pinHash = await hashSecret(newPin);
-        const updated: SecurityRecord = {
-          ...auth.record,
-          pinHash,
-          updatedAt: new Date().toISOString(),
-        };
-        const db = await getDb();
-        await saveSecurityRecord(db, updated);
-        securityRecordRef.current = updated;
-        setSecurityRecord(updated);
-        backgroundedAtRef.current =
-          document.visibilityState === 'hidden' ? (lastHiddenAtRef.current ?? Date.now()) : null;
-        updateUnlocked(true);
-        resetThrottleState();
-        setPinModalMode(null);
-        postSecurityChanged();
-        showToast('PIN changed.', 'success');
-        return { ok: true };
-      } catch {
-        return { ok: false, error: 'Could not update PIN. Please try again.' };
-      }
-    },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked, verifyCurrentPin]
-  );
+  const resetPinAfterMaster = useCallback(async (newPin: string) => {
+    const record = recoveryGrant.current;
+    if (!record) return STALE_CREDENTIALS;
+    return saveNewPin(record, sessionGeneration.current, newPin, 'PIN updated and app unlocked.');
+  }, [saveNewPin]);
+
+  const changePin = useCallback(async (currentPin: string, newPin: string) => {
+    const auth = await verifyCredentials('pin', currentPin, 'Current PIN is incorrect.', 'write');
+    if (!auth.ok) return auth;
+    if (!auth.record) return STALE_CREDENTIALS;
+    return saveNewPin(auth.record, auth.generation, newPin, 'PIN changed.');
+  }, [saveNewPin, verifyCredentials]);
 
   const disablePin = useCallback(
     async (currentPin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentPin(currentPin, 'Current PIN is incorrect.');
+      const auth = await verifyCredentials('pin', currentPin, 'Current PIN is incorrect.', 'write');
       if (!auth.ok) {
         return { ok: false, error: auth.error };
       }
       try {
         const db = await getDb();
-        await deleteSecurityRecord(db);
+        if (!auth.record || auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+        await deleteSecurityRecord(db, lockRevision(auth.record));
+        if (!await confirmLockWrite(db, null, auth.generation)) return STALE_CREDENTIALS;
         securityRecordRef.current = null;
         setSecurityRecord(null);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
         resetThrottleState();
         setPinModalMode(null);
-        postSecurityChanged();
         showToast('PIN lock turned off.', 'success');
         return { ok: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof StaleDataError) return rejectStaleCredentials();
         return { ok: false, error: 'Could not turn off PIN lock. Please try again.' };
       }
     },
-    [getDb, postSecurityChanged, resetThrottleState, showToast, updateUnlocked, verifyCurrentPin]
+    [confirmLockWrite, getDb, resetThrottleState, showToast, updateUnlocked, verifyCredentials, rejectStaleCredentials]
   );
 
   const addAccount = useCallback(
@@ -1225,9 +1302,9 @@ export function AppProvider({
         await saveAccount(db, account, true, dataEpochRef.current);
         setAccounts((prev) => [...prev, account]);
         setSettings((prev) => ({ ...prev, lastUsedAccountId: account.id }));
-        showToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
+        showAccountToast(`Added ${trimmed} with balance ${formatRupees(startingBalancePaise)}.`);
       }),
-    [getDb, runWithErrorToast, showToast]
+    [getDb, runWithErrorToast, showAccountToast]
   );
 
   const renameAccount = useCallback(
@@ -1239,7 +1316,7 @@ export function AppProvider({
         if (!target) return;
         const updated: BankAccount = { ...target, name: trimmed };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
       }),
     [accounts, getDb, runWithErrorToast]
@@ -1250,6 +1327,7 @@ export function AppProvider({
       runWithErrorToast('Could not update bank balance. Please try again.', async () => {
         const target = accounts.find((a) => a.id === id);
         if (!target) return;
+        if (target.fd) throw new Error('Fund the FD instead.');
         const startingBalancePaise = computeAdjustedStartingBalancePaise(
           desiredBalancePaise,
           id,
@@ -1257,11 +1335,11 @@ export function AppProvider({
         );
         const updated: BankAccount = { ...target, startingBalancePaise };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target, desiredBalancePaise);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
-        showToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
+        showAccountToast(`Updated ${target.name} balance to ${formatRupees(desiredBalancePaise)}.`);
       }),
-    [accounts, getDb, runWithErrorToast, showToast, transactions]
+    [accounts, getDb, runWithErrorToast, showAccountToast, transactions]
   );
 
   const setAccountArchived = useCallback(
@@ -1271,11 +1349,11 @@ export function AppProvider({
         if (!target || target.deleted) return;
         const updated: BankAccount = { ...target, archived };
         const db = await getDb();
-        await saveAccount(db, updated, false, dataEpochRef.current);
+        await saveAccount(db, updated, false, dataEpochRef.current, target);
         setAccounts((prev) => prev.map((a) => (a.id === id ? updated : a)));
-        showToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
+        showAccountToast(`${target.name} ${archived ? 'archived' : 'restored to active'}.`);
       }),
-    [accounts, getDb, runWithErrorToast, showToast]
+    [accounts, getDb, runWithErrorToast, showAccountToast]
   );
 
   const deleteAccount = useCallback(
@@ -1296,9 +1374,9 @@ export function AppProvider({
         if (selectedBankId === id) {
           setSelectedBankId(null);
         }
-        showToast(`Deleted ${target.name}. Historical transactions remain intact.`);
+        showAccountToast(`Deleted ${target.name}. Historical transactions remain intact.`);
       }),
-    [accounts, getDb, runWithErrorToast, selectedBankId, showToast]
+    [accounts, getDb, runWithErrorToast, selectedBankId, showAccountToast]
   );
 
   const addCategory = useCallback(
@@ -1372,7 +1450,7 @@ export function AppProvider({
     async (
       scope: 'all' | 'filtered' | 'bank',
       txList: Transaction[],
-      bankName?: string
+      bankId?: string
     ): Promise<{ method: 'share' | 'download' | 'cancelled'; files: [string, string] }> =>
       runWithErrorToast('Could not export spreadsheet files. Please try again.', async () => {
         const result = await exportCsvFiles({
@@ -1381,7 +1459,8 @@ export function AppProvider({
           accounts,
           categories,
           scope,
-          bankName,
+          bankId,
+          bankName: accounts.find(a => a.id === bankId)?.name,
         });
 
         if (result.method !== 'cancelled') {
@@ -1393,7 +1472,7 @@ export function AppProvider({
           );
           setSettings(nextSettings);
           setBackupDismissed(false);
-          showToast(
+          showAccountToast(
             result.method === 'share'
               ? `Shared ${result.files[0]} & ${result.files[1]}.`
               : `Exported ${result.files[0]} & ${result.files[1]}.`
@@ -1402,7 +1481,7 @@ export function AppProvider({
 
         return result;
       }),
-    [accounts, categories, getDb, runWithErrorToast, showToast, transactions]
+    [accounts, categories, getDb, runWithErrorToast, showAccountToast, transactions]
   );
 
   const downloadBackup = useCallback(
@@ -1413,6 +1492,8 @@ export function AppProvider({
           accounts,
           categories,
           transactions,
+          deposits,
+          payments,
           settings,
           exportedAt,
         });
@@ -1427,7 +1508,7 @@ export function AppProvider({
         setBackupDismissed(false);
         showToast(`Downloaded backup ${filename}.`);
       }),
-    [accounts, categories, getDb, runWithErrorToast, settings, showToast, transactions]
+    [accounts, categories, deposits, payments, getDb, runWithErrorToast, settings, showToast, transactions]
   );
 
   const restoreBackup = useCallback(
@@ -1436,14 +1517,17 @@ export function AppProvider({
         'Could not restore backup. Your existing data was not changed.',
         async () => {
           const db = await getDb();
-          const restored = await restoreBackupAtomic(db, payload);
+          const restored = await restoreBackupAtomic(db, payload, dataEpoch);
+          dataRefreshVersion.current += 1;
           pendingUndoEpochRef.current += 1;
-          setLastDeletedTx(null);
+          setLastDeletion(null);
           dataEpochRef.current = restored.dataEpoch;
           setDataEpoch(restored.dataEpoch);
           setAccounts(restored.accounts);
           setCategories(restored.categories);
           setTransactions(restored.transactions);
+          setDeposits(restored.deposits);
+          setPayments(restored.payments);
           setSettings(restored.settings);
           setBackupDismissed(false);
           setSelectedBankId(null);
@@ -1453,67 +1537,72 @@ export function AppProvider({
           setManageJumpTarget(null);
           const visibleAccountsCount = restored.accounts.filter((a) => !a.deleted).length;
           postDataChanged();
-          showToast(
+          showAccountToast(
             `Restored ${visibleAccountsCount} accounts and ${restored.transactions.length} transactions.`
           );
           setView('home');
         }
       ),
-    [getDb, postDataChanged, runWithErrorToast, showToast]
+    [dataEpoch, getDb, postDataChanged, runWithErrorToast, showAccountToast]
   );
 
   const clearAllData = useCallback(
     async (masterPassword: string = ''): Promise<{ ok: true } | { ok: false; error: string }> => {
-      const auth = await verifyCurrentMaster(masterPassword, true);
+      const auth = await verifyCredentials('master', masterPassword, 'Incorrect Master Password. Please try again.', 'clear');
       if (!auth.ok) {
         return { ok: false, error: auth.error };
       }
       try {
         const db = await getDb();
-        const reset = await clearAllDataAtomic(db);
-        pendingUndoEpochRef.current += 1;
-        setLastDeletedTx(null);
+        if (auth.generation !== sessionGeneration.current) return STALE_CREDENTIALS;
+        const refreshVersion = dataRefreshVersion.current;
+        const reset = await clearAllDataAtomic(db, dataEpoch, lockRevision(auth.record));
+        postDataChanged();
+        const latest = await Promise.all([loadSecurityRecord(db), loadDataEpoch(db)]).catch(() => null);
+        if (!latest || auth.generation !== sessionGeneration.current ||
+            refreshVersion !== dataRefreshVersion.current || latest[0] || latest[1] !== reset.dataEpoch) {
+          // A superseding session may already have unlocked the replacement PIN.
+          await syncSecurityFromDb(true).catch(blockUntilRefresh);
+          return STALE_CREDENTIALS;
+        }
+        applyCrossTabDataSync(reset);
         securityRecordRef.current = null;
         setSecurityRecord(null);
         updateUnlocked(false);
         backgroundedAtRef.current = null;
         resetThrottleState();
         setPinModalMode(null);
-        themeToggledDuringInitRef.current = false;
-        dataEpochRef.current = reset.dataEpoch;
-        setDataEpoch(reset.dataEpoch);
-        setAccounts(reset.accounts);
-        setCategories(reset.categories);
-        setTransactions(reset.transactions);
-        setSettings(reset.settings);
-        setBackupDismissed(false);
-        setSelectedBankId(null);
-        setPreselectedAccountId(null);
-        setSaveBanner(null);
-        setFiltersState(INITIAL_FILTERS);
-        setSelectedMonthState(getCurrentMonthYM());
-        setManageJumpTarget(null);
-        setView('home');
-        postDataChanged();
         showToast('All app data cleared. Starting fresh.', 'success');
         return { ok: true };
-      } catch {
+      } catch (error) {
+        if (error instanceof StaleDataError) return rejectStaleCredentials();
         return { ok: false, error: 'Could not clear app data. Please try again.' };
       }
     },
     [
+      dataEpoch,
       getDb,
+      applyCrossTabDataSync,
+      blockUntilRefresh,
+      syncSecurityFromDb,
       postDataChanged,
       resetThrottleState,
       showToast,
       updateUnlocked,
-      verifyCurrentMaster,
+      verifyCredentials,
+      rejectStaleCredentials,
     ]
   );
 
   const value = useMemo<AppContextValue>(
     () => ({
       loading,
+      deposits,
+      payments,
+      fdReview,
+      setFdReview,
+      previewFd,
+      commitFd,
       accounts,
       categories,
       transactions,
@@ -1530,6 +1619,7 @@ export function AppProvider({
       storageError,
       backupDismissed,
       hasPin,
+      securityUnresolved,
       isUnlocked,
       isLocked,
       dataEpoch,
@@ -1540,6 +1630,7 @@ export function AppProvider({
       masterCooldownUntil,
       lastDeletedTx,
       navigate,
+      openFixedDeposit,
       openBankHistory,
       openRecordForBank,
       clearPreselectedAccount,
@@ -1581,6 +1672,12 @@ export function AppProvider({
     }),
     [
       loading,
+      deposits,
+      payments,
+      fdReview,
+      setFdReview,
+      previewFd,
+      commitFd,
       accounts,
       categories,
       transactions,
@@ -1597,6 +1694,7 @@ export function AppProvider({
       storageError,
       backupDismissed,
       hasPin,
+      securityUnresolved,
       isUnlocked,
       isLocked,
       dataEpoch,
@@ -1607,6 +1705,7 @@ export function AppProvider({
       masterCooldownUntil,
       lastDeletedTx,
       navigate,
+      openFixedDeposit,
       openBankHistory,
       openRecordForBank,
       clearPreselectedAccount,

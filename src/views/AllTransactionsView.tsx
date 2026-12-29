@@ -164,6 +164,7 @@ export function AllTransactionsView({ onEditTx }: AllTransactionsViewProps) {
             </div>
           ) : (
             <div className="tx-list">
+              <p className="sub-caption card-header-padded">{filtered.some(tx => tx.fd) ? 'Tap an FD entry to view its deposit. Tap other entries to edit or delete.' : 'Tap any entry to edit or delete'}</p>
               {filtered.map((tx) => (
                 <TransactionRow
                   key={tx.id}

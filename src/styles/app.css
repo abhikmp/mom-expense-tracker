@@ -406,6 +406,10 @@ button { touch-action: manipulation; }
    FORMS, SEGMENTED TOGGLES, CHIPS & MANAGE
    ========================================================================== */
 .form-stack { display: flex; flex-direction: column; gap: 16px; }
+.fd-funding .field-label { margin-bottom: 0; min-width: 0; }
+.fd-funding .text-input, .fd-funding .select-input { margin-top: 8px; }
+.fd-check { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.fd-check input { width: 20px; height: 20px; flex-shrink: 0; }
 .field-label { display: block; margin-bottom: 8px; font-size: 14px; font-weight: 600; color: var(--color-label); }
 .field-hint { margin: 6px 0 0; font-size: 13px; color: var(--color-muted-foreground); line-height: 1.4; }
 .field-error { margin: 6px 0 0; font-size: 14px; font-weight: 600; color: var(--color-destructive-ink); }
@@ -512,3 +516,48 @@ button { touch-action: manipulation; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .row-gap-8 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .empty-box { padding: 22px 14px; text-align: center; border: 1px dashed var(--color-control); border-radius: var(--radius-control); color: var(--color-muted-foreground); font-size: 15px; }
+
+.balance-group + .balance-group { border-top: 1px solid var(--color-rule); }
+.balance-group summary, .fd-event summary { list-style: none; cursor: pointer; }
+.balance-group summary::-webkit-details-marker, .fd-event summary::-webkit-details-marker { display: none; }
+.balance-group[open] summary svg { transform: rotate(90deg); }
+.balance-group[open] summary { border-bottom: 1px solid var(--color-rule); }
+.balance-group button { padding-left: calc(var(--card-pad) + 10px); }
+.account-value { display: grid; text-align: right; }
+.balance-group .account-name { overflow-wrap: anywhere; }
+.fd-line, .fd-terms { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.fd-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.fd-line b, .fd-line strong { flex-shrink: 0; }
+.fd-hero { grid-template-columns: minmax(0, 1fr); background: #15345c; color: white; display: grid; gap: 14px; }
+.fd-hero .btn { background: white; color: #15345c; white-space: nowrap; }
+.fd-hero .fd-add { width: 100%; font-weight: 700; }
+.fd-hero strong { font-size: 24px; }
+.fd-terms { font-size: 14px; text-transform: capitalize; flex-wrap: wrap; }
+.fd-ledger h2 { font-size: 18px; margin: 0; }
+.fd-ledger table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.fd-ledger td, .fd-ledger th { padding: 10px 2px; text-align: right; border-bottom: 1px solid var(--color-rule); }
+.fd-ledger tr > :first-child { text-align: left; }
+.fd-ledger td { overflow-wrap: anywhere; }
+@media (max-width: 380px) {
+  .fd-ledger table { font-size: 12px; }
+  .fd-ledger h2 { font-size: 16px; }
+  .fd-ledger .card-header .btn { padding: 0 8px; font-size: 13px; }
+}
+.fd-ledger tfoot { font-weight: 700; }
+.fd-event { padding: 12px 0; border-bottom: 1px solid var(--color-rule); }
+.fd-event small, .fd-details { display: block; color: var(--color-muted-foreground); font-size: 14px; }
+.fd-details { padding-top: 10px; overflow-wrap: anywhere; }
+.fd-event summary .fd-line::after { content: '\2304 '; }
+.fd-event[open] summary .fd-line::after { transform: rotate(180deg); }
+.fd-notice { display: grid; gap: 6px; }
+.fd-notice, .fd-review { overflow-wrap: anywhere; }
+.fd-action { margin-top: 12px; flex-wrap: wrap; }
+.fd-review .field-label { margin: 0; min-width: 0; }
+.fd-review .text-input, .fd-review .select-input { margin-top: 6px; min-width: 0; }
+.fd-review .fd-line { align-items: baseline; flex-wrap: wrap; }
+.fd-review .fd-line b { flex-shrink: 1; }
+.fd-review small { display: block; color: var(--color-muted-foreground); }
+.fd-review fieldset { min-width: 0; margin: 0; border: 1px solid var(--color-rule); padding: 12px; }
+.fd-review p { margin: 0; }
+.fd-review .row-gap-8 { flex-wrap: wrap; }
+.fd-review .fd-changes { border-top: 1px solid var(--color-rule); padding-top: 12px; }

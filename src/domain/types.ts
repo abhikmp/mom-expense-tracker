@@ -1,7 +1,9 @@
+import type { FdDeposit, FdPayment, FdTerms, FdTransaction } from './fdTypes';
+
 export type TransactionType = 'expense' | 'deposit' | 'transfer';
 export type TransactionDirection = 'outgoing' | 'incoming';
 export type ThemeMode = 'light' | 'dark';
-export type ViewId = 'home' | 'record' | 'bank-tx' | 'all' | 'manage';
+export type ViewId = 'home' | 'record' | 'bank-tx' | 'fd' | 'all' | 'manage';
 export type FilterTypeKey =
   | 'all'
   | 'expense'
@@ -10,6 +12,7 @@ export type FilterTypeKey =
   | 'transfer-incoming';
 
 export interface BankAccount {
+  fd?: FdTerms;
   id: string;
   name: string;
   startingBalancePaise: number;
@@ -28,6 +31,7 @@ export interface Category {
 }
 
 export interface Transaction {
+  fd?: FdTransaction;
   id: string;
   type: TransactionType;
   direction: TransactionDirection;
@@ -60,6 +64,7 @@ export interface SaltedHash {
 
 export interface SecurityRecord {
   key: 'lock';
+  revision?: string;
   pinHash: SaltedHash;
   masterPasswordHash: SaltedHash;
   updatedAt: string;
@@ -88,6 +93,8 @@ export interface FilterState {
 export interface BackupPayload {
   _note: string;
   schemaVersion: number;
+  deposits?: FdDeposit[];
+  payments?: FdPayment[];
   exportedAt: string;
   accounts: BankAccount[];
   categories: Category[];

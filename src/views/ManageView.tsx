@@ -1,6 +1,7 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Lock, Moon, ShareNetwork, Shield, Sun, Trash, Warning } from '@phosphor-icons/react';
 import { Banners } from '../components/Banners';
+import { AccountTypeSelector, FdFundingForm } from '../components/FdFundingForm';
 import {
   ArchiveConfirmDialog,
   ClearDataConfirmDialog,
@@ -16,6 +17,7 @@ import {
   parseRupeesToPaise,
 } from '../domain/money';
 import type { BackupPayload } from '../domain/types';
+import { downloadPassbook } from '../export/csv';
 import { validateBackupPayload } from '../domain/validation';
 import { useApp } from '../state/AppContext';
 
@@ -27,6 +29,8 @@ export function ManageView() {
     accounts,
     categories,
     transactions,
+    deposits,
+    payments,
     settings,
     manageJumpTarget,
     hasPin,
@@ -53,6 +57,7 @@ export function ManageView() {
   } = useApp();
 
   const [newAccName, setNewAccName] = useState('');
+  const [fixed, setFixed] = useState(false);
   const [newAccBal, setNewAccBal] = useState('');
   const [newAccError, setNewAccError] = useState('');
 
@@ -87,6 +92,7 @@ export function ManageView() {
   }, [manageJumpTarget, clearManageJumpTarget]);
 
   useEffect(() => {
+    setFixed(false);
     setEditingAccountId(null);
     setRenameAccError('');
     setAdjustAccountId(null);
@@ -102,6 +108,7 @@ export function ManageView() {
 
   useEffect(() => {
     if (isLocked) {
+      setFixed(false);
       setArchiveConfirmAccountId(null);
       setDeleteConfirmAccountId(null);
       setRestoreConfirmPayload(null);
@@ -359,6 +366,10 @@ export function ManageView() {
             <p className="sub-caption">Add accounts, rename, adjust balance, or archive old ones.</p>
           </div>
 
+          <AccountTypeSelector fixed={fixed} onChange={setFixed} />
+          {fixed ? (
+            <FdFundingForm setup onClose={() => setFixed(false)} />
+          ) : (
           <form
             id="add-account-form"
             className="inline-editor"
@@ -410,6 +421,7 @@ export function ManageView() {
               + Add Bank Account
             </button>
           </form>
+          )}
 
           <div>
             {visibleAccounts.map((acc) => {
@@ -422,6 +434,7 @@ export function ManageView() {
                     <div>
                       <div className="row-gap-8">
                         <span className="account-name">{acc.name}</span>
+                        {acc.fd && <span className="pill pill-neutral">FD</span>}
                         {acc.archived ? (
                           <span className="pill pill-neutral">Archived</span>
                         ) : (
@@ -445,7 +458,7 @@ export function ManageView() {
                     >
                       Rename
                     </button>
-                    <button
+                    {!acc.fd && <button
                       type="button"
                       className="btn btn-secondary btn-sm"
                       onClick={() => {
@@ -456,7 +469,7 @@ export function ManageView() {
                       }}
                     >
                       Adjust Balance
-                    </button>
+                    </button>}
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -710,6 +723,12 @@ export function ManageView() {
             <ShareNetwork size={18} aria-hidden="true" />
             <span>Export All (.csv)</span>
           </button>
+          {accounts.filter(account => account.fd).map(account => (
+            <button key={account.id} type="button" className="btn btn-secondary"
+              onClick={() => downloadPassbook({ accounts, transactions, deposits, payments }, account)}>
+              Export {account.name} passbook (.csv)
+            </button>
+          ))}
         </section>
 
         <section id="sec-backup" className="card form-stack" aria-label="Backup and Restore">
