@@ -5,6 +5,7 @@ import { PinModal } from './components/PinModal';
 import { AppProvider, useApp } from './state/AppContext';
 import { AllTransactionsView } from './views/AllTransactionsView';
 import { BankHistoryView } from './views/BankHistoryView';
+import { FixedDepositView } from './views/FixedDepositView';
 import { HomeView } from './views/HomeView';
 import { ManageView } from './views/ManageView';
 import { RecordView } from './views/RecordView';
@@ -53,6 +54,7 @@ export function AppShell() {
 
   return (
     <div className="phone-frame">
+      {view === 'fd' && <FixedDepositView />}
       {view === 'home' && <HomeView onEditTx={setEditingTxId} />}
       {view === 'record' && <RecordView />}
       {view === 'bank-tx' && <BankHistoryView onEditTx={setEditingTxId} />}

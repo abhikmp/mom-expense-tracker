@@ -480,6 +480,7 @@ describe('PIN Lock view gating', () => {
 
     // BankHistoryView omits TopBar Lock button
     await user.click(screen.getByRole('button', { name: 'Home' }));
+    await user.click(within(screen.getByRole('region', { name: 'Total and Bank Account Balances' })).getByText('Savings'));
     await user.click(screen.getByRole('button', { name: 'View SBI Savings transactions' }));
     expect(screen.getByRole('heading', { level: 1, name: 'SBI Savings' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Export \(1\)/ })).toBeInTheDocument();

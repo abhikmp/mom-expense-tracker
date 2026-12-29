@@ -1,4 +1,7 @@
 import { CaretLeft, CaretRight, SlidersHorizontal } from '@phosphor-icons/react';
+import { useState } from 'react';
+import { FdFundingForm } from '../components/FdFundingForm';
+import { MaturityNotices, outstanding } from './FixedDepositView';
 import { Banners } from '../components/Banners';
 import { LockedCard } from '../components/LockedCard';
 import { TopBar } from '../components/TopBar';
@@ -31,9 +34,13 @@ export function HomeView({ onEditTx }: HomeViewProps) {
     setSelectedMonth,
     navigate,
     openBankHistory,
+    openFixedDeposit,
+    deposits,
     openPinModal,
   } = useApp();
 
+  const [newFd, setNewFd] = useState(false);
+  if (isLocked && newFd) setNewFd(false);
   const activeAccounts = accounts.filter((a) => !a.archived && !a.deleted);
   const totalPaise = computeTotalActiveBalancePaise(accounts, transactions);
   const spending = computeMonthlyCategorySpending(selectedMonth, transactions, categories);
@@ -58,6 +65,7 @@ export function HomeView({ onEditTx }: HomeViewProps) {
       />
 
       <div className="phone-scroll">
+
         <Banners />
 
         {isLocked ? (
@@ -66,6 +74,11 @@ export function HomeView({ onEditTx }: HomeViewProps) {
             copy="Unlock with your PIN to view bank balances, monthly spending, and recent transactions."
             onUnlock={() => openPinModal('unlock')}
           />
+        ) : newFd ? (
+          <section className="card">
+            <h2>New FD</h2>
+            <FdFundingForm setup onClose={() => setNewFd(false)} />
+          </section>
         ) : storageError && activeAccounts.length === 0 ? (
           <section className="card" aria-label="Storage error">
             <div className="empty-box">
@@ -126,31 +139,56 @@ export function HomeView({ onEditTx }: HomeViewProps) {
                 </button>
               </div>
               <div className="account-rows">
-                {activeAccounts.map((acc) => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    className="account-row-btn"
-                    onClick={() => openBankHistory(acc.id)}
-                    aria-label={`View ${acc.name} transactions`}
-                  >
-                    <div>
-                      <div className="account-name">{acc.name}</div>
-                      <div className="account-sub">Available balance</div>
-                    </div>
-                    <span className="account-right">
-                      <span className="account-amount num">
-                        {formatRupees(computeAccountBalancePaise(acc, transactions))}
-                      </span>
-                      <span className="row-chevron" aria-hidden="true">
-                        <CaretRight size={16} aria-hidden="true" />
-                      </span>
-                    </span>
-                  </button>
-                ))}
+                {['Savings', 'Fixed deposits'].map(label => {
+                  const fixed = label === 'Fixed deposits';
+                  const group = activeAccounts.filter(acc => Boolean(acc.fd) === fixed);
+                  return (
+                    <details key={label} className="balance-group">
+                      <summary className="account-row-btn">
+                        <span className="account-name">{label}</span>
+                        <span className="account-right">
+                          <b className="account-amount num">
+                            {formatRupees(computeTotalActiveBalancePaise(group, transactions))}
+                          </b>
+                          <CaretRight size={16} aria-hidden="true" />
+                        </span>
+                      </summary>
+                      {fixed && !group.length && (
+                        <button type="button" className="account-row-btn"
+                          onClick={() => setNewFd(true)}>
+                          + New FD
+                        </button>
+                      )}
+                      {group.map(acc => (
+                        <button key={acc.id} type="button" className="account-row-btn"
+                          onClick={() => fixed ? openFixedDeposit(acc.id) : openBankHistory(acc.id)}
+                          aria-label={fixed ? 'View ' + acc.name : 'View ' + acc.name + ' transactions'}>
+                          <div>
+                            <div className="account-name">{acc.name}</div>
+                            <div className="account-sub">
+                              {acc.fd ? <>{acc.fd.rateBps / 100}% p.a.</> : 'Available balance'}
+                            </div>
+                          </div>
+                          <span className="account-right">
+                            <span className="account-value">
+                              <span className="account-amount num">
+                                {formatRupees(computeAccountBalancePaise(acc, transactions))}
+                              </span>
+                              {acc.fd && <span className="account-sub">
+                                Est. {formatRupees(outstanding(deposits, acc.id).interest)}
+                              </span>}
+                            </span>
+                            <CaretRight size={16} aria-hidden="true" />
+                          </span>
+                        </button>
+                      ))}
+                    </details>
+                  );
+                })}
               </div>
             </section>
 
+            <MaturityNotices />
             <section className="card" aria-label="Where You Spent Most">
               <div className="spend-header">
                 <div className="spend-header-row">
@@ -223,7 +261,7 @@ export function HomeView({ onEditTx }: HomeViewProps) {
               <div className="card-header card-header-padded">
                 <div>
                   <h2 className="section-title">Last 10 Transactions</h2>
-                  <p className="sub-caption">Tap any entry to edit or delete</p>
+                  <p className="sub-caption">{recent10.some(tx => tx.fd) ? 'Tap an FD entry to view its deposit. Tap other entries to edit or delete.' : 'Tap any entry to edit or delete'}</p>
                 </div>
                 <button
                   type="button"

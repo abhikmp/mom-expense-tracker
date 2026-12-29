@@ -3,7 +3,7 @@ import type { FdDeposit, FdPayment, FdTerms, FdTransaction } from './fdTypes';
 export type TransactionType = 'expense' | 'deposit' | 'transfer';
 export type TransactionDirection = 'outgoing' | 'incoming';
 export type ThemeMode = 'light' | 'dark';
-export type ViewId = 'home' | 'record' | 'bank-tx' | 'all' | 'manage';
+export type ViewId = 'home' | 'record' | 'bank-tx' | 'fd' | 'all' | 'manage';
 export type FilterTypeKey =
   | 'all'
   | 'expense'

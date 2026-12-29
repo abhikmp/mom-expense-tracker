@@ -11,7 +11,7 @@ export interface BottomNavProps {
  * Two-tab Android bottom navigation bar (`Home` and `Record`).
  */
 export function BottomNav({ currentView, onSelectHome, onSelectRecord }: BottomNavProps) {
-  const isHomeTab = currentView === 'home' || currentView === 'bank-tx';
+  const isHomeTab = currentView === 'home' || currentView === 'bank-tx' || currentView === 'fd';
   const isRecordTab = currentView === 'record';
 
   return (

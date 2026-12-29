@@ -7,6 +7,7 @@ import { BankHistoryView } from '../../src/views/BankHistoryView';
 import { formatMonthTitle, getCurrentMonthYM, shiftMonth } from '../../src/domain/dates';
 import type { Transaction } from '../../src/domain/types';
 import { createTransactionAtomic, openAppDb, saveAccount } from '../../src/storage/db';
+import { annual50k } from '../domain/fdFixtures';
 import * as csvModule from '../../src/export/csv';
 
 let dbCounter = 0;
@@ -125,7 +126,9 @@ describe('HomeView & BankHistoryView', () => {
     });
 
     const balanceSection = screen.getByRole('region', { name: 'Total and Bank Account Balances' });
-    expect(within(balanceSection).getByText('₹35,000')).toBeInTheDocument();
+    expect(within(balanceSection).getAllByText('₹35,000')).toHaveLength(2);
+    expect(within(balanceSection).getByText('SBI Savings')).not.toBeVisible();
+    await userEvent.setup().click(within(balanceSection).getByText('Savings'));
     expect(within(balanceSection).getByText('SBI Savings')).toBeInTheDocument();
     expect(within(balanceSection).getByText('₹10,000')).toBeInTheDocument();
     expect(within(balanceSection).getByText('HDFC Pension')).toBeInTheDocument();
@@ -364,6 +367,7 @@ describe('HomeView & BankHistoryView', () => {
       </AppProvider>
     );
 
+    await user.click(within(await screen.findByRole('region', { name: 'Total and Bank Account Balances' })).getByText('Savings'));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'View SBI Savings transactions' })).toBeInTheDocument();
     });
@@ -483,7 +487,8 @@ describe('HomeView & BankHistoryView', () => {
     const balancesSection = screen.getByRole('region', {
       name: 'Total and Bank Account Balances',
     });
-    expect(within(balancesSection).getAllByText('₹10,000')).toHaveLength(2);
+    await user.click(within(balancesSection).getByText('Savings'));
+    expect(within(balancesSection).getAllByText('₹10,000')).toHaveLength(3);
     expect(within(balancesSection).queryByText('Deleted Axis')).not.toBeInTheDocument();
 
     const recentSection = screen.getByRole('region', { name: 'Last 10 Transactions' });
@@ -500,12 +505,22 @@ it('counts receiving-side FD movements in the bank export button', async () => {
   const db = await openAppDb(dbName);
   await saveAccount(db, { id: 'acc-1', name: 'Savings', startingBalancePaise: 0,
     createdAt: '2026-04-01T00:00:00Z', archived: false });
+  await saveAccount(db, { id: 'fd', name: 'SBI FD', startingBalancePaise: 0,
+    createdAt: '2026-04-01T00:00:00Z', archived: false, fd: annual50k.terms });
+  await db.put('deposits', { ...annual50k, id: 'deposit', closedOn: '2026-04-02', settlementId: 'tx-1' });
   await db.put('transactions', makeTx({ type: 'transfer', accountId: 'fd', categoryId: null,
     fd: { kind: 'withdrawal', depositId: 'deposit', effects: [
       { accountId: 'fd', deltaPaise: -50000 }, { accountId: 'acc-1', deltaPaise: 50000 },
     ] } }));
   db.close();
-  render(<AppProvider dbName={dbName}><ViewHarness /></AppProvider>);
+  const onEditTx = vi.fn();
+  render(<AppProvider dbName={dbName}><ViewHarness onEditTx={onEditTx} /></AppProvider>);
+  await userEvent.setup().click(await screen.findByText('Savings', { selector: 'summary span' }));
   await userEvent.setup().click(await screen.findByRole('button', { name: 'View Savings transactions' }));
   expect(screen.getByRole('button', { name: 'Export (1)' })).toBeInTheDocument();
+  const withdrawal = screen.getByRole('button', { name: /FD withdrawal/ });
+  expect(withdrawal).toHaveTextContent('+₹500');
+  await userEvent.setup().click(withdrawal);
+  expect(screen.getByTestId('current-view')).toHaveTextContent('fd');
+  expect(onEditTx).not.toHaveBeenCalled();
 });

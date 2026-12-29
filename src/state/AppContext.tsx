@@ -104,6 +104,7 @@ export interface AppContextValue extends FdState {
   masterCooldownUntil: number;
   lastDeletedTx: Transaction | null;
   navigate: (view: ViewId, opts?: NavigateOptions) => void;
+  openFixedDeposit: (accountId: string) => void;
   openBankHistory: (bankId: string) => void;
   openRecordForBank: (bankId: string) => void;
   clearPreselectedAccount: () => void;
@@ -392,6 +393,10 @@ export function AppProvider({
     }
   }, []);
 
+  const openFixedDeposit = useCallback((accountId: string) => {
+    navigate('fd', { bankId: accountId });
+  }, [navigate]);
+
   const openBankHistory = useCallback((bankId: string) => {
     setSelectedBankId(bankId);
     setPreselectedAccountId(null);
@@ -469,7 +474,7 @@ export function AppProvider({
       setPinModalMode(null);
       setLastDeletedTx(null);
       backgroundedAtRef.current = null;
-      if (view === 'bank-tx' || view === 'all') {
+      if (view === 'fd' || view === 'bank-tx' || view === 'all') {
         setView('home');
         setSelectedBankId(null);
       }
@@ -563,7 +568,7 @@ export function AppProvider({
             ? null
             : prev
         );
-        if (viewRef.current === 'bank-tx' || viewRef.current === 'all') {
+        if (viewRef.current === 'fd' || viewRef.current === 'bank-tx' || viewRef.current === 'all') {
           setView('home');
           setSelectedBankId(null);
         }
@@ -1587,6 +1592,7 @@ export function AppProvider({
       masterCooldownUntil,
       lastDeletedTx,
       navigate,
+      openFixedDeposit,
       openBankHistory,
       openRecordForBank,
       clearPreselectedAccount,
@@ -1658,6 +1664,7 @@ export function AppProvider({
       masterCooldownUntil,
       lastDeletedTx,
       navigate,
+      openFixedDeposit,
       openBankHistory,
       openRecordForBank,
       clearPreselectedAccount,
